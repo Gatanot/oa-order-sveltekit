@@ -94,18 +94,86 @@
 
 .catalog-file-field {
   display: grid;
-  gap: 7px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
 }
 
 .catalog-file-field > span {
-  color: #42536b;
-  font-size: 13.5px;
-  font-weight: 700;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .catalog-file-field em {
   color: var(--red);
   font-style: normal;
+}
+
+.catalog-file-control,
+.catalog-file-summary,
+.catalog-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.catalog-file-control.has-file {
+  justify-content: space-between;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--cc-hover);
+}
+
+.catalog-file-summary {
+  min-width: 0;
+}
+
+.catalog-file-summary svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.catalog-file-summary > div {
+  min-width: 0;
+}
+
+.catalog-file-summary b {
+  display: block;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.catalog-file-summary small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.catalog-file-actions {
+  flex: none;
+  gap: 4px;
+}
+
+.catalog-file-field .catalog-file-actions button {
+  min-height: 40px;
+}
+
+.catalog-file-actions .icon-control {
+  min-width: 40px;
+}
+
+.catalog-file-field > .field-hint {
+  margin: 0;
+}
+
+.catalog-import-file-name {
+  overflow-wrap: anywhere;
 }
 
 .catalog-filters {
@@ -142,106 +210,160 @@
   font-weight: 700;
 }
 
-/* 客户管理作为报价库/成本库同级标签页展示。 */
 .customer-manager {
   display: grid;
-  gap: 14px;
-  padding: 20px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #fff;
+  gap: 12px;
 }
 
 .customer-manager-head {
   display: flex;
-  align-items: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 
-.customer-manager-head h3 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: var(--ink);
-  font-size: 16px;
-  font-weight: 600;
+.customer-manager-head:empty {
+  display: none;
 }
 
-.customer-manager-head span {
-  display: block;
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.45;
+.customer-manager-head .customer-search {
+  flex: 1 1 240px;
 }
 
-.customer-search {
-  max-width: none;
+.catalog-page .catalog-quote-filter {
+  padding: 0 0 12px;
 }
 
-.customer-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 8px;
-}
-
-.customer-card {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--line-soft);
-  border-radius: 9px;
-  background: var(--paper);
-}
-
-.customer-card:hover {
-  border-color: var(--blue);
-  background: #f8faff;
-}
-
-.customer-card-copy {
-  display: grid;
-  gap: 2px;
+.catalog-register table {
+  table-layout: fixed;
   min-width: 0;
 }
 
-.customer-card-copy b {
-  font-size: 13px;
-  font-weight: 600;
-  overflow-wrap: anywhere;
+.customer-manager .catalog-register table {
+  min-width: 440px;
 }
 
-.customer-card-copy span,
-.customer-card-copy small {
-  color: var(--muted);
-  font-size: 11.5px;
-  overflow-wrap: anywhere;
+.catalog-register-actions-column {
+  width: 104px;
 }
 
-.customer-card-actions {
+.quote-register-actions-column {
+  width: 160px;
+}
+
+.catalog-register-actions,
+.catalog-register-name {
   display: flex;
-  flex: 0 0 auto;
-  gap: 2px;
+  align-items: center;
+  gap: 6px;
 }
 
-.customer-card-actions :is(.icon-control, .delete-action) {
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  min-height: 28px;
-  flex-basis: 28px;
-  padding: 0;
+.catalog-register-name,
+.catalog-quote-customers {
+  font-weight: 500;
 }
 
-.customer-empty {
-  padding: 20px 8px;
+.catalog-register-name {
+  max-width: 100%;
+  text-align: left;
+}
+
+.catalog-register-name span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.catalog-register-name svg,
+.catalog-quote-customers svg {
+  flex: none;
+}
+
+.catalog-register-name svg.is-expanded {
+  transform: rotate(90deg);
+}
+
+.catalog-phone {
+  font-variant-numeric: tabular-nums;
+}
+
+.catalog-register .customer-quote-row td {
+  padding: 6px 12px 8px 30px;
+  background: var(--cc-field-surface);
   color: var(--muted);
-  font-size: 12px;
-  text-align: center;
+  white-space: normal;
+}
+
+.customer-quote-row ul,
+.quote-link-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.quote-link-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  border-bottom: 1px solid var(--line-soft);
+  overflow-wrap: anywhere;
+}
+
+.quote-link-picker {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.quote-link-body .field-hint {
+  margin: 0;
+}
+
+.quote-workbook .drawer-head h2 {
+  overflow-wrap: anywhere;
+}
+
+.quote-workbook-sheets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.quote-workbook-sheets button[aria-pressed="true"] {
+  background: var(--cc-field-surface);
+  color: var(--blue);
+  box-shadow: inset 0 0 0 1px var(--cc-focus-border);
+}
+
+.quote-workbook-scroll {
+  max-height: min(55dvh, 500px);
+}
+
+.quote-workbook-scroll table {
+  min-width: 100%;
+}
+
+.quote-workbook-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.quote-workbook-scroll tbody th {
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.quote-workbook-scroll td {
+  min-width: 72px;
+  max-width: 360px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .customer-form {
@@ -321,8 +443,29 @@
 }
 
 @media (max-width: 640px) {
-  .customer-list {
-    grid-template-columns: 1fr;
+  .customer-manager .catalog-register table {
+    min-width: 0;
+  }
+
+  .customer-manager .catalog-register :is(th, td) {
+    padding-inline: 6px;
+    white-space: normal;
+  }
+
+  .customer-manager .catalog-register-actions-column {
+    width: 90px;
+  }
+
+  .catalog-phone-column {
+    width: 29%;
+  }
+
+  .catalog-quote-count-column {
+    width: 20%;
+  }
+
+  .catalog-phone {
+    overflow-wrap: anywhere;
   }
 
   .customer-form {

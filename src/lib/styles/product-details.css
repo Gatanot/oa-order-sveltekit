@@ -1,5 +1,28 @@
 /* product-details — 产品明细栅格（原 app.css 第 3342–3360 行） */
 /* 产品明细：固定厂商成本已合并进产品行，成本单价与供应商跟随产品名称自动匹配 */
+.detail-editor {
+  --product-field-inset: 11px;
+  --detail-toolbar-inset: 0px;
+}
+
+.detail-editor-toolbar {
+  position: sticky;
+  inset-block-start: var(--detail-toolbar-inset);
+  z-index: 19;
+  margin-block-start: -8px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--paper);
+}
+
+.detail-editor-toolbar .editor-heading {
+  margin-bottom: 8px;
+}
+
+.detail-editor [data-product-name] {
+  scroll-margin-block: calc(var(--detail-toolbar-inset) + 80px) 16px;
+}
+
 /* 序号独立于产品行卡片之外的左侧栏，卡片内只保留输入字段，避免挤占产品名称列宽 */
 .product-row {
   display: grid;
@@ -21,26 +44,22 @@
 .repeat-row.editor-row,
 .repeat-header-fields {
   display: grid;
-  /* 列宽分配：规格和技术要求是行里信息量最大的自由文本列，独占最多的弹性空间；
-     数量/单位/单价/小计/成本/垫付/删除按实际内容压到最小定宽，把宽度让给产品名称和规格。 */
   grid-template-columns:
     minmax(140px, 1.1fr)   /* 产品名称 */
     minmax(170px, 2.5fr)   /* 规格和技术要求 */
     62px                   /* 数量 */
     66px                   /* 单位 */
-    82px                   /* 单价 */
-    82px                   /* 小计 */
-    minmax(84px, .75fr)    /* 供应商 */
-    108px                  /* 成本（成本库按钮占 34px，数值右对齐后仍要给“成本（元）”表头留出位置） */
-    40px                   /* 个人垫付 */
-    104px;                 /* 额外成本 + 行备注 + 删除 */
+    90px                   /* 销售单价 */
+    90px                   /* 销售小计 */
+    minmax(112px, 1fr)     /* 供应商 */
+    90px;                  /* 成本单价 */
   gap: 7px;
   align-items: start;
 }
 
-/* 表头与输入框外框上下对齐（卡片内边距 14），列宽才能和下方行完全一致。 */
+/* 与产品卡片的 14px 内边距及 1px 边框保持一致。 */
 .repeat-header-fields {
-  padding: 0 14px;
+  padding-inline: 15px;
 }
 
 .repeat-header.editor-row {
@@ -58,37 +77,18 @@
   font-weight: 700;
 }
 
-/* 数值列表头右对齐到同列数值的右边缘。
-   单价/小计/成本 带“（元）”，全角右括号自身有约 6px 的右侧空白，
-   固定 8px 内边距会让表头看起来比数字偏左一截，所以按字形空白反向补偿（8 - 6 ≈ 2）。 */
-.repeat-header-fields > :is(:nth-child(3), :nth-child(5), :nth-child(6), :nth-child(8)) {
-  padding-right: 8px;
-  text-align: right;
+.repeat-header-fields > span,
+.product-field-label {
+  padding-inline-start: calc(var(--product-field-inset) + 1px);
+  text-align: left;
 }
 
-.repeat-header-fields > :is(:nth-child(5), :nth-child(6)) {
-  padding-right: 2px;
+.repeat-row.editor-row > :is(.product-field, .product-name-cell, .product-spec-cell) :is(input, textarea) {
+  padding-inline-start: var(--product-field-inset);
+  text-align: left;
 }
 
-/* 成本列右侧还有一个“从成本库选择”按钮（30px + 4px 间距），数值在按钮左侧，
-   表头要跟数值右对齐，而不是贴着整个列宽的最右边。 */
-.repeat-header-fields > :nth-child(8) {
-  padding-right: 36px;
-}
-
-.repeat-header-fields > :nth-child(9) {
-  text-align: center;
-}
-
-/* 左对齐的列：表头名称要与输入框里的文字对齐（输入框边框 1 + 内边距 11），
-   否则名称比下面输入的内容偏左一截。带按钮的成本列在下面单独处理。 */
-.repeat-header-fields > :is(:nth-child(1), :nth-child(2), :nth-child(4), :nth-child(7)) {
-  padding-left: 12px;
-}
-
-/* 数值列右对齐：位数对齐便于扫读，定宽窄列也能容纳 4 位整数 + 两位小数。 */
-.product-row input[type="number"],
-.product-row input[readonly] {
+.extra-cost-row input[type="number"] {
   padding-inline: 8px;
   text-align: right;
 }
@@ -99,61 +99,28 @@
 }
 
 /* 供应商/成本列没有位置再放角标：命中成本库时只用绿色描边和底色提示，不再为角标留白。 */
-.repeat-row > .autocomplete-field.catalog-matched input {
+.product-field > .autocomplete-field.catalog-matched input {
   padding-right: 11px;
 }
 
 /* 产品名称单元格：输入框与“已匹配”标记并排 */
-.product-name-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.product-name-cell > .autocomplete-field {
-  flex: 1 1 auto;
+.product-name-cell,
+.product-field {
   min-width: 0;
 }
 
-/* 成本单价：可从成本库中选择 */
-.cost-field {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.product-field-label {
+  display: none;
 }
 
-.cost-field > input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.cost-picker-toggle {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border: 1px solid #cbd8f3;
-  border-radius: 7px;
-  background: #f2f6ff;
-  color: var(--blue);
-  cursor: pointer;
-}
-
-.cost-picker-toggle:hover {
-  border-color: var(--blue);
-  background: #e6edff;
-}
-
-/* 成本选择菜单：与产品名建议菜单一致，悬浮在按钮下方 */
-.cost-suggestion-menu {
+.supplier-suggestion-menu {
   left: auto;
   right: 0;
-  min-width: 240px;
+  width: max(100%, 280px);
+  min-width: 0;
 }
 
-.cost-suggestion-menu .cost-empty {
+.suggestion-menu .cost-empty {
   display: block;
   padding: 8px 9px;
   font-size: 11px;
@@ -166,20 +133,80 @@
   flex-direction: column;
 }
 
-.product-spec-cell > textarea {
+.product-spec-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 4px;
   min-width: 0;
-  width: 100%;
 }
 
-/* 规格和技术要求：默认与其它字段同高（36px），随内容自动增高到约 4 行，再多则在框内滚动。
-   高度由组件里的 autosize 逻辑写入行内样式，这里给出上下限兜底。 */
+.product-spec-input .product-spec-expand {
+  margin-block-start: 3px;
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ink) 9%, var(--cc-field-surface));
+  color: var(--ink);
+}
+
+.product-spec-input .product-spec-expand:hover {
+  background: color-mix(in srgb, var(--ink) 14%, var(--cc-field-surface));
+}
+
+.product-spec-input .product-spec-expand:active {
+  background: color-mix(in srgb, var(--ink) 19%, var(--cc-field-surface));
+}
+
+/* 20px 行高、12px 内边距及 2px 边框，正好容纳两行。 */
 .product-spec-cell .product-spec-field {
+  grid-column: 1;
   height: 36px;
   min-height: 36px;
-  max-height: 90px;
-  padding-block: 7px;
+  max-height: 54px;
+  padding-block: 6px;
+  overflow-x: hidden;
   overflow-y: auto;
-  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 20px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 42%, transparent) transparent;
+  resize: none;
+}
+
+.project-modal-backdrop.spec-editor-backdrop {
+  align-items: center;
+}
+
+.project-modal.spec-editor-modal {
+  width: min(760px, 100%);
+  height: min(540px, calc(100dvh - 32px));
+  margin: 0;
+}
+
+.spec-editor-modal .project-modal-head > div {
+  min-width: 0;
+}
+
+.spec-editor-modal .project-modal-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.spec-editor-modal .project-modal-body {
+  display: flex;
+}
+
+.spec-editor-modal .spec-editor-textarea {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  font-size: 14px;
+  line-height: 1.65;
   resize: none;
 }
 
@@ -194,50 +221,23 @@
   font-size: 12px;
 }
 
-/* 额外成本：作为产品行下方的补充卡片，沿用下单明细的白底、圆角和输入框规格。 */
 .extra-cost-editor {
-  grid-column: 2;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: -2px;
-  padding: 12px 14px;
-  border: 1px solid var(--line-soft);
-  border-radius: 8px;
-  background: var(--panel);
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--line-soft);
 }
 
-.extra-cost-heading {
+.extra-cost-label {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px 16px;
-}
-
-.extra-cost-heading > div {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.extra-cost-heading b {
+  align-items: center;
+  align-self: start;
+  min-height: 36px;
   color: var(--ink);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
-}
-
-.extra-cost-heading small {
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-.extra-cost-heading > span {
-  color: var(--blue-strong, var(--blue));
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 .extra-cost-list {
@@ -246,24 +246,35 @@
   gap: 7px;
 }
 
-.extra-cost-columns,
 .extra-cost-row {
+  --extra-cost-grid: minmax(0, 1.3fr) minmax(0, 1fr) clamp(100px, 13vw, 150px) 36px;
   display: grid;
-  grid-template-columns: minmax(160px, 1.15fr) minmax(140px, 1fr) 150px 32px;
+  grid-template-columns: var(--extra-cost-grid);
   align-items: center;
-  gap: 10px;
+  gap: 7px;
 }
 
-/* 与下单明细表头一致：小号灰字，帮助明确每列含义。 */
-.extra-cost-columns {
-  padding: 0 2px;
-  color: #66758b;
-  font-size: 11.5px;
+.extra-cost-editor.selects-advance .extra-cost-row {
+  grid-template-columns: max-content var(--extra-cost-grid);
 }
 
-.extra-cost-columns > span:nth-child(3) {
-  padding-right: 8px;
-  text-align: right;
+.extra-cost-advance-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.extra-cost-advance-choice input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  min-height: 16px;
+  margin: 0;
+  accent-color: var(--blue);
 }
 
 .extra-cost-row input {
@@ -271,81 +282,111 @@
   min-width: 0;
 }
 
-/* 与下单明细行内输入保持一致：同一套全局控件高度、底色和圆角。 */
-.order-app .extra-cost-row input {
-  border-radius: 6px;
-}
-
-.extra-cost-row input[type="number"] {
-  text-align: right;
-}
-
 .extra-cost-row .delete-action {
-  width: 32px;
-  min-width: 32px;
-  height: 32px;
-  min-height: 32px;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
   padding: 0;
 }
 
-/* 额外成本开关：与行备注按钮并列，有内容时显示蓝底和条数角标。 */
-.extra-cost-toggle {
-  position: relative;
-  color: #9aa7ba;
-  cursor: pointer;
-}
-
-.extra-cost-toggle:hover {
-  background: #eef3fb;
-  color: var(--blue);
-}
-
-.extra-cost-toggle.has-content {
-  color: var(--blue);
-  background: color-mix(in srgb, var(--blue) 9%, #fff);
-}
-
-.extra-cost-toggle.has-content:hover {
-  background: color-mix(in srgb, var(--blue) 16%, #fff);
-}
-
-.extra-cost-count {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  display: inline-flex;
+.product-row-footer {
+  grid-column: 1 / -1;
+  display: flex;
   align-items: center;
-  justify-content: center;
-  min-width: 15px;
-  height: 15px;
-  padding: 0 3px;
-  border-radius: 999px;
-  background: var(--blue);
-  color: #fff;
-  font-size: 9.5px;
-  font-weight: 700;
-  line-height: 1;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
 }
 
-/* 末列是“行备注 + 删除”两个图标按钮，与 36px 输入框垂直居中对齐，且不超出卡片右边缘。 */
+.row-cost-summary,
 .row-actions {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-  min-width: 0;
-  padding-top: 2px;
+  flex-wrap: wrap;
 }
 
-.product-row .row-actions > button {
-  width: 32px;
-  min-width: 32px;
-  height: 32px;
-  min-height: 32px;
-  padding: 0;
+.row-cost-summary {
+  gap: 4px 15px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-cost-summary span {
+  white-space: nowrap;
+}
+
+.row-cost-summary b {
+  margin-inline-start: 3px;
+  color: var(--ink);
+}
+
+.row-cost-total {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.row-cost-summary .row-advance-detail {
+  white-space: normal;
+}
+
+.row-actions {
+  gap: 5px;
+  min-width: 0;
+}
+
+.row-secondary-actions,
+.advance-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.order-app .advance-controls .advance-scope-control {
+  width: 104px;
+  padding-inline: 9px 25px;
+  font-size: 12px;
+}
+
+.row-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
+}
+
+.product-row .row-actions .extra-cost-toggle {
+  gap: 5px;
+  color: var(--blue-strong, var(--blue));
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.row-actions button:hover:not(:disabled) {
+  background: var(--cc-hover, #eef3fb);
+}
+
+.extra-cost-count {
+  padding-inline: 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--blue) 10%, var(--panel));
+  font-variant-numeric: tabular-nums;
+}
+
+.row-actions button:disabled {
+  opacity: .56;
+  cursor: not-allowed;
 }
 
 /* 行备注开关：空备注时是浅色图标，写完备注后常亮，提示这一行带了备注。 */
@@ -374,33 +415,12 @@
   background: color-mix(in srgb, var(--blue) 16%, #fff);
 }
 
-/* 个人垫付开关：开启后保存订单会为当前录入人生成该行成本的报销记录。 */
-.advance-cell {
-  display: flex;
-  min-width: 0;
-  grid-column: 9;
-  grid-row: 1;
-  align-items: center;
-  justify-content: center;
-  align-self: start;
-  /* 与 36px 输入框垂直居中对齐；规格框自动增高时开关仍停在首行。 */
-  padding-top: 5px;
-}
-
 .advance-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
-  padding: 4px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
+  gap: 7px;
   color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
-}
-
-.advance-switch:hover {
-  background: #eef3fb;
 }
 
 .advance-track {
@@ -480,8 +500,6 @@
   font-size: 12px;
   font-weight: 700;
 }
-/* 窄屏（≤1320px）改成 4 列 3 行：产品名称 + 规格占首行，数量/单位/单价/小计一行，
-   供应商/成本/操作一行；比原来两列十行紧凑一半，表头随之让位给输入框的占位提示。 */
 @media (max-width: 1320px) {
   .repeat-row.editor-row {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -491,67 +509,85 @@
     display: none;
   }
 
+  .detail-editor-toolbar .editor-heading {
+    margin-bottom: 0;
+  }
+
+  .product-field-label {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
   .repeat-row.editor-row > .product-name-cell,
   .repeat-row.editor-row > .product-spec-cell,
-  .repeat-row.editor-row > .autocomplete-field:not(.cost-field) {
+  .repeat-row.editor-row > .product-field:nth-child(7),
+  .repeat-row.editor-row > .product-field:nth-child(8) {
     grid-column: span 2;
   }
 
-  .product-spec-cell {
-    align-self: start;
-  }
+}
 
-  /* 垫付开关与行尾两个图标按钮共用最后一格：开关靠左，按钮靠右。 */
-  .advance-cell {
-    grid-column: 4;
-    grid-row: 3;
-    justify-self: start;
-    align-self: center;
-    padding-top: 0;
-  }
-
-  .row-actions {
-    grid-column: 4;
-    grid-row: 3;
-    justify-self: end;
-    padding-top: 0;
-  }
-
-  .product-remark-field {
-    grid-column: 1 / -1;
+@media (max-width: 760px) {
+  .detail-editor {
+    --detail-toolbar-inset: var(--cc-mobile-topbar-height);
   }
 }
 
 @media (max-width: 700px) {
-  .repeat-row.editor-row,
-  .repeat-header-fields {
-    grid-template-columns: 1fr;
+  .product-spec-input .product-spec-expand {
+    margin-block-start: 2px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
   }
 
-  .repeat-row.editor-row > :is(.product-name-cell, .product-spec-cell, .autocomplete-field:not(.cost-field), .product-remark-field),
-  .advance-cell,
-  .row-actions {
-    grid-column: 1;
-    grid-row: auto;
+  .product-spec-cell .product-spec-field {
+    min-height: 48px;
   }
 
-  .row-actions {
-    justify-self: start;
+  .supplier-suggestion-menu {
+    left: 0;
+    right: auto;
+    width: min(280px, calc(100vw - 100px));
+  }
+
+  .repeat-row.editor-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .repeat-row.editor-row > .product-field:nth-child(n + 7) {
+    grid-column: auto;
+  }
+
+  .row-actions button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .order-app .advance-controls .advance-scope-control,
+  .extra-cost-advance-choice {
+    min-height: 44px;
   }
 
   .extra-cost-editor {
-    grid-column: 1 / -1;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
   }
 
-  .extra-cost-columns {
-    display: none;
+  .extra-cost-label {
+    min-height: 0;
   }
 
   .extra-cost-row {
-    grid-template-columns: 1fr;
+    --extra-cost-grid: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 44px;
+    gap: 5px;
   }
 
   .extra-cost-row .delete-action {
-    justify-self: start;
+    min-width: 44px;
+    min-height: 44px;
   }
 }

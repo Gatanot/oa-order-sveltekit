@@ -1,14 +1,14 @@
 import * as XLSX from 'xlsx';
 import { json } from '@sveltejs/kit';
-import { importCatalog, maxAttachmentSize } from '$lib/server/order-db';
+import { importCatalogWorkbook, maxAttachmentSize } from '$lib/server/order-db';
 import { catalogManageRoles, hasAnyRole } from '$lib/server/identity';
 import type { RequestHandler } from './$types';
 
-function readRows(fileName: string, data: Buffer): { rows: Array<Record<string, unknown>>; errors: string[] } {
+function readRows(fileName: string, data: Buffer): { rows: Array<Record<string, unknown>>; errors: string[]; readable: boolean; firstSheet?: string } {
   const errors: string[] = [];
   let workbook: XLSX.WorkBook;
   try { workbook = XLSX.read(data, { type: 'buffer', cellDates: false }); }
-  catch { return { rows: [], errors: ['文件无法解析，请上传有效的 CSV、XLS 或 XLSX 文件'] }; }
+  catch { return { rows: [], errors: ['文件无法解析，请上传有效的 CSV、XLS 或 XLSX 文件'], readable: false }; }
   const valid: Array<Record<string, unknown>> = [];
   const nameHeaders = new Set(['name', '名称', '服务名称', '产品名称', '材料名称', '服务项目']);
   for (const sheetName of workbook.SheetNames) {
@@ -49,7 +49,7 @@ function readRows(fileName: string, data: Buffer): { rows: Array<Record<string, 
     });
   }
   if (!workbook.SheetNames.length) errors.push('文件没有可读取的工作表');
-  return { rows: valid, errors };
+  return { rows: valid, errors, readable: Boolean(workbook.SheetNames.length), firstSheet: workbook.SheetNames[0] };
 }
 
 export const POST: RequestHandler = async (event) => {
@@ -65,12 +65,17 @@ export const POST: RequestHandler = async (event) => {
   const replace = String(form.get('replace') || '') === 'true';
   if (!(file instanceof File) || !file.size) return json({ error: { code: 'FILE_REQUIRED', message: '请选择资料库文件' } }, { status: 400 });
   if (file.size > maxAttachmentSize) return json({ error: { code: 'FILE_TOO_LARGE', message: '资料库文件不能超过 10MB' } }, { status: 413 });
-  const parsed = readRows(file.name, Buffer.from(await file.arrayBuffer()));
-  if (mode !== 'import') return json({ data: { file_name: file.name, sheet: parsed.rows[0]?.source_sheet || '', total_rows: parsed.rows.length + parsed.errors.length, valid_rows: parsed.rows.length, ignored_rows: parsed.errors.length, errors: parsed.errors.slice(0, 100), rows: parsed.rows.slice(0, 20) } });
-  if (!sourceId) return json({ error: { code: 'SOURCE_REQUIRED', message: '请选择资料库来源' } }, { status: 400 });
+  const data = Buffer.from(await file.arrayBuffer());
+  const parsed = readRows(file.name, data);
+  if (!parsed.readable) return json({ error: { code: 'INVALID_WORKBOOK', message: parsed.errors[0] } }, { status: 400 });
+  if (mode !== 'import') return json({ data: { file_name: file.name, sheet: parsed.rows[0]?.source_sheet || parsed.firstSheet, total_rows: parsed.rows.length + parsed.errors.length, valid_rows: parsed.rows.length, ignored_rows: parsed.errors.length, errors: parsed.errors.slice(0, 100), rows: parsed.rows.slice(0, 20) } });
   try {
-    const count = importCatalog(parsed.rows, sourceId, { replace, actorName: identity.displayName, actorUid: identity.uid });
-    return json({ data: { imported: count, ignored: parsed.errors.length, errors: parsed.errors.slice(0, 100) } }, { status: 201 });
+    const result = importCatalogWorkbook(parsed.rows, sourceId, {
+      kind: String(form.get('kind') || ''),
+      owner_name: String(form.get('owner_name') || ''),
+      library_name: String(form.get('library_name') || '')
+    }, { name: file.name, data }, replace, { name: identity.displayName, uid: identity.uid });
+    return json({ data: { ...result, ignored: parsed.errors.length, errors: parsed.errors.slice(0, 100) } }, { status: 201 });
   } catch (reason) {
     return json({ error: { code: 'CATALOG_IMPORT_FAILED', message: reason instanceof Error ? reason.message : '资料库导入失败' } }, { status: 400 });
   }

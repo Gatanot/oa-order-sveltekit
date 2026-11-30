@@ -1,18 +1,22 @@
 <script lang="ts">
-  import { getContext, onMount } from 'svelte';
-  import { Building2, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-svelte';
+  import { getContext } from 'svelte';
+  import { ChevronRight, Ellipsis, FileSpreadsheet, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-svelte';
   import { api } from '$lib/api';
+  import { catalogSourceTitle, type CatalogSource, type CustomerProfile } from './catalog-types';
   const desk = getContext<any>('order-desk');
 
-  type CustomerProfile = {
-    id: string; name: string; tax_no: string; contact: string; phone: string;
-    address: string; bank_name: string; bank_account: string; note: string;
-  };
+  let { profiles, quoteSources, loading, loadError, reload, onOpenQuote, onAddQuote }: {
+    profiles: CustomerProfile[];
+    quoteSources: CatalogSource[];
+    loading: boolean;
+    loadError: string;
+    reload: () => Promise<void>;
+    onOpenQuote: (source: CatalogSource) => void;
+    onAddQuote: (profile: CustomerProfile) => void;
+  } = $props();
   type CustomerForm = Omit<CustomerProfile, 'id'>;
   const emptyForm = (): CustomerForm => ({ name: '', tax_no: '', contact: '', phone: '', address: '', bank_name: '', bank_account: '', note: '' });
 
-  let profiles = $state<CustomerProfile[]>([]);
-  let loading = $state(true);
   let saving = $state(false);
   let error = $state('');
   let success = $state('');
@@ -20,21 +24,32 @@
   let formOpen = $state(false);
   let editingId = $state('');
   let form = $state<CustomerForm>(emptyForm());
+  let expandedId = $state('');
+  let menuPosition = $state({ top: 0, left: 0 });
+  const quotesByCustomer = $derived.by(() => {
+    const result = new Map<string, CatalogSource[]>();
+    for (const source of quoteSources) {
+      for (const id of source.customer_ids) {
+        const quotes = result.get(id) ?? [];
+        quotes.push(source);
+        result.set(id, quotes);
+      }
+    }
+    return result;
+  });
 
   const visibleProfiles = $derived(profiles.filter((profile) => {
     const keyword = search.trim().toLowerCase();
     return !keyword || `${profile.name} ${profile.tax_no} ${profile.contact} ${profile.phone}`.toLowerCase().includes(keyword);
   }));
 
-  async function loadProfiles() {
-    try {
-      const result = await api.get<{ data: CustomerProfile[] }>('/api/customer-profiles');
-      profiles = result.data;
-    } catch (reason) {
-      error = reason instanceof Error ? reason.message : '客户资料加载失败';
-    } finally {
-      loading = false;
-    }
+  function placeMenu(event: MouseEvent) {
+    const trigger = event.currentTarget as HTMLButtonElement;
+    const rect = trigger.getBoundingClientRect();
+    menuPosition = {
+      left: Math.max(8, rect.right - 176),
+      top: rect.bottom + 94 <= window.innerHeight ? rect.bottom + 4 : Math.max(8, rect.top - 98)
+    };
   }
   function startCreate() {
     error = ''; success = ''; editingId = ''; form = emptyForm(); formOpen = true;
@@ -55,7 +70,7 @@
     try {
       if (editingId) await api.patch('/api/customer-profiles', { id: editingId, ...form });
       else await api.post('/api/customer-profiles', { ...form });
-      await loadProfiles();
+      await reload();
       await desk.refresh();
       success = editingId ? '客户资料已保存' : '客户已新增';
       formOpen = false; editingId = ''; form = emptyForm();
@@ -71,9 +86,9 @@
     saving = true; error = ''; success = '';
     try {
       await api.delete('/api/customer-profiles', { id: profile.id });
-      profiles = profiles.filter((item) => item.id !== profile.id);
+      await reload();
       await desk.refresh();
-      if (editingId === profile.id) cancelForm();
+      if (expandedId === profile.id) expandedId = '';
       success = '客户已删除';
     } catch (reason) {
       error = reason instanceof Error ? reason.message : '客户删除失败';
@@ -82,21 +97,19 @@
     }
   }
 
-  onMount(loadProfiles);
 </script>
 
-<section class="customer-manager" aria-labelledby="customer-manager-title">
+<section class="customer-manager" aria-label="客户资料">
   <div class="customer-manager-head">
-    <div>
-      <h3 id="customer-manager-title"><Building2 size={16} />客户资料</h3>
-      <span>订单可选的客户全部来自这里；新增报价库时也从这里选择归属客户</span>
-    </div>
+    {#if !formOpen}
+      <label class="search-field customer-search"><Search size={15} /><input bind:value={search} aria-label="搜索客户" placeholder="搜索客户名称、手机号或税号" /></label>
+    {/if}
     {#if desk.canManageCatalog && !formOpen}
-      <button class="mini-create" type="button" title="新增客户" onclick={startCreate}><Plus size={15} />新增</button>
+      <button class="primary-action" type="button" onclick={startCreate}><Plus size={15} />新增客户</button>
     {/if}
   </div>
 
-  {#if error}<p class="customer-message error" role="alert">{error}</p>{/if}
+  {#if error || loadError}<p class="customer-message error" role="alert">{error || loadError}</p>{/if}
   {#if success}<p class="customer-message success" role="status">{success}</p>{/if}
 
   {#if formOpen}
@@ -108,7 +121,7 @@
       <label>客户名称 <em>*</em><input bind:value={form.name} maxlength="80" placeholder="例如：华东科技有限公司" required disabled={saving} /></label>
       <label>税号<input bind:value={form.tax_no} maxlength="40" placeholder="统一社会信用代码" disabled={saving} /></label>
       <label>联系人<input bind:value={form.contact} maxlength="40" placeholder="开票联系人" disabled={saving} /></label>
-      <label>电话<input bind:value={form.phone} maxlength="40" placeholder="联系电话" disabled={saving} /></label>
+      <label>联系电话<input type="tel" bind:value={form.phone} maxlength="40" placeholder="手机号或座机" disabled={saving} /></label>
       <label>地址<input bind:value={form.address} maxlength="160" placeholder="开票地址" disabled={saving} /></label>
       <label>开户银行<input bind:value={form.bank_name} maxlength="80" placeholder="开户行名称" disabled={saving} /></label>
       <label>银行账号<input bind:value={form.bank_account} maxlength="60" placeholder="对公账号" disabled={saving} /></label>
@@ -119,25 +132,47 @@
       </div>
     </form>
   {:else}
-    <label class="search-field customer-search"><Search size={15} /><input bind:value={search} placeholder="搜索客户名称 / 税号" /></label>
-    <div class="customer-list">
-      {#each visibleProfiles as profile (profile.id)}
-        <div class="customer-card">
-          <div class="customer-card-copy">
-            <b title={profile.name}>{profile.name}</b>
-            <span title={profile.tax_no || '未填写税号'}>{profile.tax_no || '未填写税号'}</span>
-            {#if profile.contact || profile.phone}<small>{[profile.contact, profile.phone].filter(Boolean).join(' · ')}</small>{/if}
-          </div>
-          {#if desk.canManageCatalog}
-            <div class="customer-card-actions">
-              <button class="icon-control" type="button" title="编辑" aria-label={`编辑客户 ${profile.name}`} onclick={() => startEdit(profile)}><Pencil size={15} /></button>
-              <button class="delete-action" type="button" title="删除" aria-label={`删除客户 ${profile.name}`} disabled={saving} onclick={() => remove(profile)}><Trash2 size={15} /></button>
-            </div>
-          {/if}
-        </div>
-      {:else}
-        <div class="customer-empty">{loading ? '加载中...' : search ? '没有匹配的客户。' : '暂无客户，点击“新增”添加。'}</div>
-      {/each}
-    </div>
+    <div class="table-panel catalog-register"><div class="table-scroll">
+      <table aria-label="客户管理">
+        <thead><tr><th scope="col">客户名称</th><th scope="col" class="catalog-phone-column">联系电话</th><th scope="col" class="catalog-quote-count-column">使用的报价库</th>{#if desk.canManageCatalog}<th scope="col" class="catalog-register-actions-column">操作</th>{/if}</tr></thead>
+        <tbody>
+          {#each visibleProfiles as profile (profile.id)}
+            {@const quotes = quotesByCustomer.get(profile.id) ?? []}
+            {@const expanded = expandedId === profile.id}
+            {@const menuId = `customer-actions-${profile.id}`}
+            <tr>
+              <td><button class="link-action catalog-register-name" type="button" aria-expanded={expanded} onclick={() => expandedId = expanded ? '' : profile.id}><ChevronRight class={expanded ? 'is-expanded' : ''} size={15} /><span>{profile.name}</span></button></td>
+              <td class="catalog-phone">{profile.phone || '—'}</td>
+              <td>{quotes.length} 个</td>
+              {#if desk.canManageCatalog}<td>
+                <div class="catalog-register-actions">
+                  <button class="icon-control" type="button" title="更多操作" aria-label={`${profile.name}的更多操作`} popovertarget={menuId} onclick={placeMenu}><Ellipsis size={18} /></button>
+                  <div id={menuId} popover="auto" class="order-more-menu" style:left={`${menuPosition.left}px`} style:top={`${menuPosition.top}px`}>
+                    <button type="button" popovertarget={menuId} popovertargetaction="hide" onclick={() => onAddQuote(profile)}><FileSpreadsheet size={15} />添加报价</button>
+                    <button type="button" popovertarget={menuId} popovertargetaction="hide" onclick={() => startEdit(profile)}><Pencil size={15} />编辑信息</button>
+                  </div>
+                  <button class="delete-action" type="button" title="删除客户" aria-label={`删除客户 ${profile.name}`} disabled={saving} onclick={() => remove(profile)}><Trash2 size={15} /></button>
+                </div>
+              </td>{/if}
+            </tr>
+            {#if expanded}
+              <tr class="customer-quote-row">
+                <td colspan={desk.canManageCatalog ? 4 : 3}>
+                  {#if quotes.length}
+                    <ul aria-label={`${profile.name}使用的报价库`}>
+                      {#each quotes as source (source.id)}
+                        <li><button class="link-action catalog-register-name" type="button" onclick={() => onOpenQuote(source)}><FileSpreadsheet size={15} /><span>{catalogSourceTitle(source)}</span></button></li>
+                      {/each}
+                    </ul>
+                  {:else}<span>尚未关联报价库</span>{/if}
+                </td>
+              </tr>
+            {/if}
+          {:else}
+            <tr><td colspan={desk.canManageCatalog ? 4 : 3}><div class="empty-table">{loading ? '正在加载客户…' : search ? '没有匹配的客户。' : '暂无客户。'}</div></td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </div></div>
   {/if}
 </section>

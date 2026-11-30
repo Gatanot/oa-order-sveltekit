@@ -17,6 +17,7 @@ import {
   type ReimbursementStatusCode
 } from '$lib/permissions';
 import { addDaysInBizTZ, todayInBizTZ } from '$lib/server/time';
+import { hasProductDetails, orderAdvanceAmount, orderLineAmount } from '$lib/order-lines';
 
 export const databasePath = resolve(process.env.DATABASE_PATH || './data/oa.db');
 export const attachmentDir = resolve(dirname(databasePath), 'attachments');
@@ -45,7 +46,7 @@ function ensureReimbursementVoucher(db: Database.Database, row: Record<string, a
 
 /** 把乘积四舍五入到分，避免浮点误差（如 454×17.4 = 7899.599999999999）。 */
 function lineTotalYuan(item: Record<string, unknown>): number {
-  return Math.round(Number(item.quantity || 0) * Number(item.unit_price || 0) * 100) / 100;
+  return orderLineAmount(item.quantity, item.unit_price);
 }
 
 /** 订单状态为二态：“已提交/已完成”，历史值（如“制作中/待确认”）统一归并为“已提交”。 */
@@ -56,6 +57,16 @@ function normalizeOrderStatus(value: unknown): '已提交' | '已完成' {
 /** 过滤掉关键名称为空且金额也为 0/空的行（用户点了“添加”但未填写），再检查是否至少有一行有效。 */
 function sanitizeLines(lines: Array<Record<string, unknown>>, nameKey: string): Array<Record<string, unknown>> {
   return lines.filter((item) => text(item[nameKey]));
+}
+
+function sanitizeProducts(lines: Array<Record<string, unknown>>) {
+  const incomplete = lines.findIndex((line) => !text(line.name) && hasProductDetails(line));
+  if (incomplete >= 0) throw new Error(`第 ${incomplete + 1} 项已填写明细，请补充产品名称`);
+  return sanitizeLines(lines, 'name').map((line): Record<string, unknown> => {
+    const scope = line.advance_scope ?? 'line';
+    if (scope !== 'line' && scope !== 'extras') throw new Error('请选择有效的个人垫付范围');
+    return { ...line, advance_scope: scope, extra_costs: normalizeExtraCosts(line.extra_costs) };
+  });
 }
 
 /**
@@ -70,7 +81,7 @@ function normalizeExtraCosts(value: unknown): Array<Record<string, unknown>> {
     const hasAmount = rawAmount !== undefined && rawAmount !== null && String(rawAmount).trim() !== '';
     const divisor = Number.isFinite(quantity) && quantity > 0 ? quantity : 1;
     const unitPrice = hasAmount ? Number(rawAmount) / divisor : Number(item.unit_price ?? 0);
-    return { name: text(item.name), vendor: text(item.vendor), unit: text(item.unit) || '项', quantity, unit_price: unitPrice };
+    return { line_id: text(item.line_id), name: text(item.name), vendor: text(item.vendor), unit: text(item.unit) || '项', quantity, unit_price: unitPrice, included_in_advance: item.included_in_advance === true };
   }).filter((item) => item.name || item.vendor || (Number.isFinite(Number(item.unit_price)) && Number(item.unit_price) > 0));
 }
 
@@ -929,6 +940,68 @@ export function getOrderDb() {
         `);
       })();
     }
+    if (appVersion < 37) {
+      instance.transaction(() => {
+        const costColumns = new Set((instance!.pragma('table_info(order_costs)') as Array<{ name: string }>).map((column) => column.name));
+        if (!costColumns.has('product_line_id')) instance!.exec("ALTER TABLE order_costs ADD COLUMN product_line_id TEXT NOT NULL DEFAULT ''");
+        instance!.exec("UPDATE schema_meta SET value='37' WHERE key='order_app_version'");
+      })();
+    }
+    if (appVersion < 38) {
+      instance.transaction(() => {
+        const productColumns = new Set((instance!.pragma('table_info(order_products)') as Array<{ name: string }>).map((column) => column.name));
+        const costColumns = new Set((instance!.pragma('table_info(order_costs)') as Array<{ name: string }>).map((column) => column.name));
+        if (!productColumns.has('advance_scope')) instance!.exec("ALTER TABLE order_products ADD COLUMN advance_scope TEXT NOT NULL DEFAULT 'line' CHECK(advance_scope IN ('line','extras'))");
+        if (!costColumns.has('included_in_advance')) instance!.exec('ALTER TABLE order_costs ADD COLUMN included_in_advance INTEGER NOT NULL DEFAULT 0');
+        instance!.exec("UPDATE schema_meta SET value='38' WHERE key='order_app_version'");
+      })();
+    }
+    if (appVersion < 39) {
+      instance.pragma('foreign_keys = OFF');
+      try {
+        instance.transaction(() => {
+          const version = instance!.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get();
+          if (Number(version) >= 39) return;
+          instance!.exec(`
+            CREATE TABLE catalog_quote_customers (
+              source_id TEXT NOT NULL REFERENCES catalog_sources(id) ON DELETE CASCADE,
+              customer_id TEXT NOT NULL REFERENCES customer_profiles(id) ON DELETE CASCADE,
+              PRIMARY KEY(source_id, customer_id)
+            );
+            CREATE INDEX idx_catalog_quote_customer ON catalog_quote_customers(customer_id);
+            INSERT INTO catalog_quote_customers(source_id,customer_id)
+              SELECT cs.id,cp.id FROM catalog_sources cs JOIN customer_profiles cp ON cp.name=cs.owner_name
+              WHERE cs.kind='quote' AND cs.active=1;
+
+            CREATE TABLE catalog_quote_workbooks (
+              source_id TEXT PRIMARY KEY REFERENCES catalog_sources(id) ON DELETE CASCADE,
+              file_data BLOB NOT NULL
+            );
+
+            CREATE TABLE catalog_quote_items_v39(
+              id TEXT PRIMARY KEY, source_id TEXT REFERENCES catalog_sources(id) ON DELETE SET NULL,
+              active INTEGER NOT NULL DEFAULT 1, item_no TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
+              name TEXT NOT NULL, specification TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT '项',
+              estimated_quantity TEXT NOT NULL DEFAULT '', price_incl_tax INTEGER NOT NULL DEFAULT 0,
+              max_price INTEGER NOT NULL DEFAULT 0, customer_name TEXT NOT NULL DEFAULT '', project_name TEXT NOT NULL DEFAULT '',
+              remark TEXT NOT NULL DEFAULT '', source_file TEXT NOT NULL DEFAULT '', source_sheet TEXT NOT NULL DEFAULT '',
+              source_type TEXT NOT NULL DEFAULT 'customer_quote', raw_data TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+            );
+            INSERT INTO catalog_quote_items_v39 SELECT * FROM catalog_quote_items;
+            DROP TABLE catalog_quote_items;
+            ALTER TABLE catalog_quote_items_v39 RENAME TO catalog_quote_items;
+            CREATE INDEX idx_catalog_quote_source ON catalog_quote_items(source_id,active);
+            CREATE UNIQUE INDEX idx_catalog_quote_item ON catalog_quote_items(
+              COALESCE(source_id,''),category,name,customer_name,project_name,specification,estimated_quantity
+            );
+            UPDATE schema_meta SET value='39' WHERE key='order_app_version';
+          `);
+          if ((instance!.pragma('foreign_key_check') as unknown[]).length) throw new Error('v39 报价库迁移存在外键异常');
+        }).immediate();
+      } finally {
+        instance.pragma('foreign_keys = ON');
+      }
+    }
     importBundledExcel(instance);
   }
   return instance;
@@ -944,14 +1017,16 @@ function excelMoney(value: unknown): number {
   return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : 0;
 }
 
+const bundledQuoteFilename = '【佛山广电集采价-AI测试版】2023年至2025年宣传广告活动资格标种类表报价表-广东省瑜鹏传媒科技有限公司(1).xls';
+
 /** 导入内置报价/成本样例：分别写入报价库和成本库，raw_data 保留原始行。 */
 function importBundledExcel(db: Database.Database) {
   const dir = join(process.cwd(), 'excel');
   if (!existsSync(dir)) return;
-  const files = ['【佛山广电集采价-AI测试版】2023年至2025年宣传广告活动资格标种类表报价表-广东省瑜鹏传媒科技有限公司(1).xls', '【供应商成本价-测试版】硕达2026年喷画结算价.xlsx'];
+  const files = [bundledQuoteFilename, '【供应商成本价-测试版】硕达2026年喷画结算价.xlsx'];
   const upsertQuote = db.prepare(`INSERT INTO catalog_quote_items(id,source_id,active,item_no,category,name,specification,unit,estimated_quantity,price_incl_tax,max_price,customer_name,project_name,remark,source_file,source_sheet,source_type,raw_data,created_at)
     VALUES(?,?,1,?,?,?,?,?,?,?,?,'','',?,?,?,?,?,?)
-    ON CONFLICT(category,name,customer_name,project_name,specification,estimated_quantity) DO UPDATE SET source_id=excluded.source_id,active=1,item_no=excluded.item_no,unit=excluded.unit,price_incl_tax=excluded.price_incl_tax,max_price=excluded.max_price,remark=excluded.remark,source_file=excluded.source_file,source_sheet=excluded.source_sheet,source_type=excluded.source_type,raw_data=excluded.raw_data`);
+    ON CONFLICT(COALESCE(source_id,''),category,name,customer_name,project_name,specification,estimated_quantity) DO UPDATE SET active=1,item_no=excluded.item_no,unit=excluded.unit,price_incl_tax=excluded.price_incl_tax,max_price=excluded.max_price,remark=excluded.remark,source_file=excluded.source_file,source_sheet=excluded.source_sheet,source_type=excluded.source_type,raw_data=excluded.raw_data`);
   const upsertCost = db.prepare(`INSERT INTO catalog_cost_items(id,source_id,active,item_no,category,name,specification,unit,supplier_name,cost_unit,min_quantity,remark,source_file,source_sheet,source_type,raw_data,created_at)
     VALUES(?,?,1,?,?,?,?,?,?,?,'',?,?,?,?,?,?)
     ON CONFLICT(category,name,supplier_name,specification) DO UPDATE SET source_id=excluded.source_id,active=1,item_no=excluded.item_no,unit=excluded.unit,cost_unit=excluded.cost_unit,remark=excluded.remark,source_file=excluded.source_file,source_sheet=excluded.source_sheet,source_type=excluded.source_type,raw_data=excluded.raw_data`);
@@ -972,14 +1047,17 @@ function importBundledExcel(db: Database.Database) {
       const path = join(dir, file); if (!existsSync(path)) continue;
       const kind = file.endsWith('.xls') ? 'quote' : 'cost';
       const owner = kind === 'quote' ? '佛山广电客户报价' : '硕达厂商成本';
-      let source = db.prepare('SELECT id FROM catalog_sources WHERE source_file=?').get(file) as { id: string } | undefined;
+      let source = db.prepare(`SELECT id,active,source_method FROM catalog_sources WHERE source_file=? AND kind=?
+        AND (source_method='bundled' OR owner_name=?) ORDER BY source_method='bundled' DESC LIMIT 1`)
+        .get(file, kind, owner) as { id: string; active: number; source_method: string } | undefined;
+      if (source && (!source.active || source.source_method !== 'bundled')) continue;
       if (!source) {
         const sourceId = uuid();
         const libraryName = file.replace(/\.[^.]+$/, '');
         db.prepare('INSERT OR IGNORE INTO catalog_sources(id,kind,owner_name,library_name,source_file,source_method,active,created_at,updated_at) VALUES(?,?,?,?,?,?,1,?,?)').run(sourceId, kind, owner, libraryName, file, 'bundled', now(), now());
-        source = { id: sourceId };
+        if (kind === 'quote') linkLegacyQuoteOwner(db, sourceId, owner);
+        source = { id: sourceId, active: 1, source_method: 'bundled' };
       }
-      if (kind === 'quote') ensureCustomerProfile(db, owner);
       const workbook = XLSX.read(readFileSync(path), { type: 'buffer' });
       for (const sheet of workbook.SheetNames) {
         const rows = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[sheet], { header: 1, defval: '' });
@@ -1012,8 +1090,7 @@ function importBundledExcel(db: Database.Database) {
 }
 
 // 订单可选的客户唯一来自「客户管理」（customer_profiles）。
-// 报价库仍按 owner_name 归属客户；历史资料库或外部接口创建的新客户名会补一条最小客户档案，
-// 但订单/项目保存的是客户档案 id，不再靠名称匹配。
+// 旧接口传入的报价库归属名称用来建立初始关联。
 const quoteLibraryPlaceholderOwners = new Set(['通用客户报价']);
 
 function ensureCustomerProfile(db: Database.Database, name: string, contact = ''): string | null {
@@ -1028,16 +1105,13 @@ function ensureCustomerProfile(db: Database.Database, name: string, contact = ''
   return id;
 }
 
-/** 兼容历史报价库：资料库 owner_name 还没有对应客户档案时补建，保证其客户可在订单中选择。 */
-function syncQuoteLibraryCustomers(db: Database.Database) {
-  const rows = db.prepare("SELECT DISTINCT owner_name FROM catalog_sources WHERE kind='quote' AND active=1").all() as Array<{ owner_name: string }>;
-  if (!rows.length) return;
-  db.transaction(() => { for (const row of rows) ensureCustomerProfile(db, row.owner_name); })();
+function linkLegacyQuoteOwner(db: Database.Database, sourceId: string, owner: string) {
+  const customerId = ensureCustomerProfile(db, owner);
+  if (customerId) db.prepare('INSERT OR IGNORE INTO catalog_quote_customers(source_id,customer_id) VALUES(?,?)').run(sourceId, customerId);
 }
 
 export function listCustomers() {
   const db = getOrderDb();
-  syncQuoteLibraryCustomers(db);
   // 订单页面只需要选择客户所需的最小字段，不把开票资料等客户档案详情下发到工作台。
   return db.prepare('SELECT id,name,contact FROM customer_profiles ORDER BY name').all();
 }
@@ -1067,13 +1141,90 @@ export function listCatalog() {
 }
 
 export function listCatalogSources() {
-  return getOrderDb().prepare(`SELECT cs.*,
+  const db = getOrderDb();
+  const sources = db.prepare(`SELECT cs.*,
       CASE cs.kind WHEN 'cost' THEN (SELECT COUNT(*) FROM catalog_cost_items ki WHERE ki.source_id=cs.id AND ki.active=1)
         ELSE (SELECT COUNT(*) FROM catalog_quote_items qi WHERE qi.source_id=cs.id AND qi.active=1) END AS item_count
-    FROM catalog_sources cs WHERE cs.active=1 ORDER BY cs.kind,cs.owner_name,cs.library_name,cs.updated_at DESC`).all();
+    FROM catalog_sources cs WHERE cs.active=1 ORDER BY cs.kind,cs.owner_name,cs.library_name,cs.updated_at DESC`).all() as Array<{ id: string; kind: string }>;
+  const customers = new Map<string, string[]>();
+  for (const { source_id, customer_id } of db.prepare('SELECT source_id,customer_id FROM catalog_quote_customers').all() as Array<{ source_id: string; customer_id: string }>) {
+    const ids = customers.get(source_id) ?? [];
+    ids.push(customer_id);
+    customers.set(source_id, ids);
+  }
+  return sources.map((source) => ({ ...source, customer_ids: customers.get(source.id) ?? [] }));
 }
 
 type CatalogActor = { name?: string; uid?: number | null };
+
+export function setQuoteCustomer(sourceId: unknown, customerId: unknown, linked: boolean, actor?: CatalogActor) {
+  const source = text(sourceId);
+  const customer = text(customerId);
+  const db = getOrderDb();
+  return db.transaction(() => {
+    if (!db.prepare("SELECT 1 FROM catalog_sources WHERE id=? AND kind='quote' AND active=1").get(source)) throw new Error('报价库不存在或已被删除');
+    if (!db.prepare('SELECT 1 FROM customer_profiles WHERE id=?').get(customer)) throw new Error('客户不存在');
+    const result = linked
+      ? db.prepare('INSERT OR IGNORE INTO catalog_quote_customers(source_id,customer_id) VALUES(?,?)').run(source, customer)
+      : db.prepare('DELETE FROM catalog_quote_customers WHERE source_id=? AND customer_id=?').run(source, customer);
+    if (result.changes) recordAudit(db, { actorName: actor?.name, actorUid: actor?.uid, action: linked ? 'link_quote_customer' : 'unlink_quote_customer', entityType: 'catalog_source', entityId: source, detail: { customer_id: customer } });
+    return { source_id: source, customer_id: customer, linked };
+  })();
+}
+
+export function readQuoteWorkbook(sourceId: string, sheetIndex: number, page: number) {
+  const db = getOrderDb();
+  const source = db.prepare("SELECT source_file,source_method FROM catalog_sources WHERE id=? AND kind='quote' AND active=1").get(sourceId) as { source_file: string; source_method: string } | undefined;
+  if (!source) throw new Error('报价库不存在或已被删除');
+  const stored = db.prepare('SELECT file_data FROM catalog_quote_workbooks WHERE source_id=?').get(sourceId) as { file_data: Buffer } | undefined;
+  const bundledPath = join(process.cwd(), 'excel', bundledQuoteFilename);
+  const original = stored?.file_data ?? (source.source_method === 'bundled' && source.source_file === bundledQuoteFilename && existsSync(bundledPath) ? readFileSync(bundledPath) : null);
+  const pageSize = 80;
+
+  if (!original) {
+    const rowCount = (db.prepare('SELECT COUNT(*) AS count FROM catalog_quote_items WHERE source_id=? AND active=1').get(sourceId) as { count: number }).count;
+    const pageCount = Math.max(1, Math.ceil(rowCount / pageSize));
+    const currentPage = Math.min(page, pageCount);
+    const offset = (currentPage - 1) * pageSize;
+    const items = db.prepare(`SELECT category,name,specification,unit,price_incl_tax FROM catalog_quote_items
+      WHERE source_id=? AND active=1 ORDER BY source_sheet,CAST(item_no AS INTEGER),created_at,id LIMIT ? OFFSET ?`).all(sourceId, pageSize, offset) as Array<{ category: string; name: string; specification: string; unit: string; price_incl_tax: number }>;
+    return {
+      sheets: ['已导入条目'], sheet: 0, page: currentPage, page_count: pageCount, row_start: offset + 1,
+      headers: ['分类', '名称', '规格和技术要求', '单位', '报价单价（元）'],
+      rows: items.map((item) => [item.category, item.name, item.specification, item.unit, (item.price_incl_tax / 100).toFixed(2)]),
+      original: false
+    };
+  }
+
+  const workbook = XLSX.read(original, { type: 'buffer' });
+  const sheet = Math.min(sheetIndex, workbook.SheetNames.length - 1);
+  const worksheet = workbook.Sheets[workbook.SheetNames[sheet]];
+  const columns = new Set<number>();
+  let firstRow = Infinity;
+  let lastRow = -1;
+  for (const [address, cell] of Object.entries(worksheet ?? {})) {
+    if (address.startsWith('!') || cell.v == null) continue;
+    const { r, c } = XLSX.utils.decode_cell(address);
+    columns.add(c);
+    firstRow = Math.min(firstRow, r);
+    lastRow = Math.max(lastRow, r);
+  }
+  const pageCount = Math.max(1, Math.ceil((lastRow - firstRow + 1) / pageSize));
+  const currentPage = Math.min(page, pageCount);
+  const rowStart = Number.isFinite(firstRow) ? firstRow + (currentPage - 1) * pageSize : 0;
+  const columnIndexes = [...columns].sort((left, right) => left - right);
+  const rows: string[][] = [];
+  for (let row = rowStart; row <= lastRow && row < rowStart + pageSize; row++) {
+    rows.push(columnIndexes.map((column) => {
+      const cell = worksheet[XLSX.utils.encode_cell({ r: row, c: column })];
+      return cell ? XLSX.utils.format_cell(cell) : '';
+    }));
+  }
+  return {
+    sheets: workbook.SheetNames, sheet, page: currentPage, page_count: pageCount, row_start: rowStart + 1,
+    headers: columnIndexes.map((column) => XLSX.utils.encode_col(column)), rows, original: true
+  };
+}
 
 /** 报价库/成本库的条目只做软删除（active=0）：订单里的历史行仍保留引用，列表默认不再展示。 */
 export function deleteCatalogItem(kind: unknown, id: unknown, actor?: CatalogActor) {
@@ -1102,6 +1253,8 @@ export function deleteCatalogSource(id: unknown, actor?: CatalogActor) {
   db.transaction(() => {
     db.prepare('UPDATE catalog_quote_items SET active=0 WHERE source_id=?').run(targetId);
     db.prepare('UPDATE catalog_cost_items SET active=0 WHERE source_id=?').run(targetId);
+    db.prepare('DELETE FROM catalog_quote_customers WHERE source_id=?').run(targetId);
+    db.prepare('DELETE FROM catalog_quote_workbooks WHERE source_id=?').run(targetId);
     db.prepare('UPDATE catalog_sources SET active=0,updated_at=? WHERE id=?').run(now(), targetId);
     recordAudit(db, {
       actorName: actor?.name, actorUid: actor?.uid, action: 'delete_catalog_source', entityType: 'catalog_source', entityId: targetId,
@@ -1115,7 +1268,7 @@ export function createCatalogSource(data: Record<string, unknown>) {
   const kind = text(data.kind);
   const owner = text(data.owner_name);
   const copyFromId = text(data.copy_from_id);
-  if (!['quote', 'cost'].includes(kind) || !owner) throw new Error('请填写有效的资料库类型和公司名称');
+  if (!['quote', 'cost'].includes(kind) || (kind === 'cost' && !owner)) throw new Error('请填写有效的资料库类型和厂商名称');
   const db = getOrderDb();
   const id = uuid();
   return db.transaction(() => {
@@ -1134,6 +1287,7 @@ export function createCatalogSource(data: Record<string, unknown>) {
       || text(copySource?.library_name)
       || sourceFile.replace(/\.[^.]+$/, '')
       || owner;
+    if (!libraryName) throw new Error('请填写资料库名称');
     db.prepare('INSERT INTO catalog_sources(id,kind,owner_name,library_name,source_file,source_method,active,created_at,updated_at,import_summary_json) VALUES(?,?,?,?,?,?,1,?,?,?)')
       .run(id, kind, owner, libraryName, sourceFile, copyFromId ? 'copy' : text(data.source_method) || 'manual', createdAt, createdAt, JSON.stringify(copyFromId ? { copied_from: copyFromId, copied_items: copyItems.length, copied_at: createdAt } : {}));
     if (copyItems.length) {
@@ -1147,8 +1301,10 @@ export function createCatalogSource(data: Record<string, unknown>) {
         for (const item of copyItems) insertQuote.run({ id: uuid(), sourceId: id, itemNo: item.item_no, category: item.category, name: item.name, specification: item.specification, unit: item.unit, estimatedQuantity: item.estimated_quantity, price: item.price_incl_tax, maxPrice: item.max_price, customerName: owner, projectName: item.project_name, remark: item.remark, sourceFile: item.source_file, sourceSheet: item.source_sheet, sourceType: item.source_type, raw: item.raw_data, createdAt });
       }
     }
-    // 客户报价库必须归属客户管理中的客户；缺失时补建最小档案，兼容外部接口和历史数据。
-    if (kind === 'quote') ensureCustomerProfile(db, owner);
+    if (kind === 'quote') {
+      linkLegacyQuoteOwner(db, id, owner);
+      if (copySource) db.prepare('INSERT INTO catalog_quote_workbooks(source_id,file_data) SELECT ?,file_data FROM catalog_quote_workbooks WHERE source_id=?').run(id, copyFromId);
+    }
     return db.prepare(`SELECT cs.*, CASE cs.kind WHEN 'cost' THEN (SELECT COUNT(*) FROM catalog_cost_items ki WHERE ki.source_id=cs.id AND ki.active=1) ELSE (SELECT COUNT(*) FROM catalog_quote_items qi WHERE qi.source_id=cs.id AND qi.active=1) END AS item_count FROM catalog_sources cs WHERE cs.id=?`).get(id);
   })();
 }
@@ -1420,6 +1576,26 @@ function resolveEmployeeUidByName(db: Database.Database, name: string): number |
   return matches.length === 1 ? matches[0].catsco_uid : null;
 }
 
+type StoredExtraCost = { id: string; parent_line_id: string; included_in_advance: number };
+
+function validateLockedAdvanceScopes(db: Database.Database, orderId: string, products: Array<Record<string, unknown>>, lineIds: string[], existingExtras: StoredExtraCost[]) {
+  const locked = db.prepare(`SELECT op.id, op.advance_scope FROM order_products op
+    JOIN reimbursements_simple r ON r.order_id=op.order_id AND r.source_line_id=op.id
+    WHERE op.order_id=? AND (r.status<>'pending_proof' OR EXISTS(SELECT 1 FROM reimbursement_attachments a WHERE a.reimbursement_id=r.id))`)
+    .all(orderId) as Array<{ id: string; advance_scope: string }>;
+  for (const line of locked) {
+    const index = lineIds.indexOf(line.id);
+    const next = products[index];
+    if (!next?.advance) continue; // 行删除和关闭垫付由报销同步处理。
+    const lockedMessage = `第 ${index + 1} 项已上传证明或已提交报销，请在报销流程中处理垫付范围`;
+    if (next.advance_scope !== line.advance_scope) throw new Error(lockedMessage);
+    if (line.advance_scope !== 'extras') continue;
+    const selected = new Set(existingExtras.filter((extra) => extra.parent_line_id === line.id && extra.included_in_advance).map((extra) => extra.id));
+    const requested = normalizeExtraCosts(next.extra_costs).filter((extra) => extra.included_in_advance);
+    if (requested.length !== selected.size || requested.some((extra) => !selected.delete(text(extra.line_id)))) throw new Error(lockedMessage);
+  }
+}
+
 function syncNormalizedOrderLines(db: Database.Database, orderId: string, products: Array<Record<string, unknown>>, costs: Array<Record<string, unknown>>): string[] {
   // 保留订单内已有行的 id：个人垫付报销用行 id 关联，编辑订单时不能因为重写明细而丢失关联。
   const existingLineIds = new Set((db.prepare('SELECT id FROM order_products WHERE order_id=?').all(orderId) as Array<{ id: string }>).map((row) => row.id));
@@ -1430,18 +1606,31 @@ function syncNormalizedOrderLines(db: Database.Database, orderId: string, produc
     usedLineIds.add(lineId);
     return lineId;
   });
+  const linkedProducts = new Map<string, string>();
+  products.forEach((product, index) => {
+    const requested = text(product.line_id);
+    if (requested && !linkedProducts.has(requested)) linkedProducts.set(requested, lineIds[index]);
+  });
+  const existingExtras = db.prepare("SELECT id,parent_line_id,included_in_advance FROM order_costs WHERE order_id=? AND parent_line_id<>''").all(orderId) as StoredExtraCost[];
+  if (existingLineIds.size) validateLockedAdvanceScopes(db, orderId, products, lineIds, existingExtras);
+  const existingExtraParents = new Map(existingExtras.map((extra) => [extra.id, extra.parent_line_id]));
+  const usedExtraIds = new Set<string>();
   db.prepare('DELETE FROM order_products WHERE order_id=?').run(orderId);
   db.prepare('DELETE FROM order_costs WHERE order_id=?').run(orderId);
-  const productInsert = db.prepare('INSERT INTO order_products(id,order_id,position,catalog_item_id,name,specification,remark,unit,quantity,unit_price,subtotal) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
-  const costInsert = db.prepare('INSERT INTO order_costs(id,order_id,position,catalog_item_id,name,vendor,unit,quantity,unit_price,subtotal,parent_line_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)');
-  products.forEach((item, index) => productInsert.run(lineIds[index], orderId, index, text(item.catalog_id) || null, text(item.name), text(item.specification), text(item.remark), text(item.unit) || '项', Number(item.quantity || 1), optionalMoneyToCents(item.unit_price), moneyToCents(lineTotalYuan(item))));
+  const productInsert = db.prepare('INSERT INTO order_products(id,order_id,position,catalog_item_id,name,specification,remark,unit,quantity,unit_price,subtotal,advance_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)');
+  const costInsert = db.prepare('INSERT INTO order_costs(id,order_id,position,catalog_item_id,name,vendor,unit,quantity,unit_price,subtotal,parent_line_id,product_line_id,included_in_advance) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
+  products.forEach((item, index) => productInsert.run(lineIds[index], orderId, index, text(item.catalog_id) || null, text(item.name), text(item.specification), text(item.remark), text(item.unit) || '项', Number(item.quantity || 1), optionalMoneyToCents(item.unit_price), moneyToCents(lineTotalYuan(item)), item.advance_scope));
   // 成本单价允许由行成本合计反算（可能超过两位小数），入库时四舍五入到分，行小计仍按合计金额保存。
-  costs.forEach((item, index) => costInsert.run(uuid(), orderId, index, text(item.catalog_id) || null, text(item.name), text(item.vendor), text(item.unit) || '项', Number(item.quantity || 1), Math.round(Number(item.unit_price || 0) * 100), moneyToCents(lineTotalYuan(item)), ''));
+  costs.forEach((item, index) => costInsert.run(uuid(), orderId, index, text(item.catalog_id) || null, text(item.name), text(item.vendor), text(item.unit) || '项', Number(item.quantity || 1), Math.round(Number(item.unit_price || 0) * 100), moneyToCents(lineTotalYuan(item)), '', linkedProducts.get(text(item.product_line_id)) || '', 0));
   // 额外成本跟在主成本之后写入，parent_line_id 指回产品行，便于详情/编辑按产品归组。
   let position = costs.length;
   products.forEach((product, index) => {
+    const parent = lineIds[index];
     for (const extra of normalizeExtraCosts(product.extra_costs)) {
-      costInsert.run(uuid(), orderId, position++, null, text(extra.name) || text(product.name) || '订单产品', text(extra.vendor), text(extra.unit) || '项', Number(extra.quantity || 1), Math.round(Number(extra.unit_price || 0) * 100), moneyToCents(lineTotalYuan(extra)), lineIds[index]);
+      const requested = text(extra.line_id);
+      const id = existingExtraParents.get(requested) === parent && !usedExtraIds.has(requested) ? requested : uuid();
+      usedExtraIds.add(id);
+      costInsert.run(id, orderId, position++, null, text(extra.name) || text(product.name) || '订单产品', text(extra.vendor), text(extra.unit) || '项', Number(extra.quantity || 1), Math.round(Number(extra.unit_price || 0) * 100), moneyToCents(lineTotalYuan(extra)), parent, '', Number(extra.included_in_advance === true));
     }
   });
   return lineIds;
@@ -1449,13 +1638,19 @@ function syncNormalizedOrderLines(db: Database.Database, orderId: string, produc
 
 type AdvanceActor = { name: string; uid: number | null };
 
-/** 个人垫付的报销金额取该行成本合计（主成本 + 额外成本）。 */
 function advanceLineAmount(item: Record<string, unknown>): number {
-  const quantity = Number(item.quantity);
   const costUnit = Number(item.cost_unit);
-  if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(costUnit) || costUnit < 0) return 0;
-  const extras = normalizeExtraCosts(item.extra_costs).reduce((sum, extra) => sum + Math.round(Number(extra.quantity || 0) * Number(extra.unit_price || 0) * 100), 0);
-  return Math.round(quantity * costUnit * 100) + extras;
+  if (item.advance_scope !== 'extras' && (!Number.isFinite(costUnit) || costUnit < 0)) return 0;
+  return Math.round(orderAdvanceAmount(item) * 100);
+}
+
+function validateOrderAdvances(products: Array<Record<string, unknown>>) {
+  for (const [index, item] of products.entries()) {
+    if (!item.advance) continue;
+    const amount = advanceLineAmount(item);
+    if (Number.isSafeInteger(amount) && amount > 0) continue;
+    throw new Error(`第 ${index + 1} 项${item.advance_scope === 'extras' ? '请选择有金额的额外成本' : '已开启个人垫付，请填写成本'}`);
+  }
 }
 
 function advanceItemName(item: Record<string, unknown>): string {
@@ -1467,17 +1662,19 @@ function advanceItemName(item: Record<string, unknown>): string {
 /**
  * 个人垫付：保存订单时按行同步报销记录。
  * 新记录先进入“待上传证明”，员工补传付款截图和发票后才会进入三级审核。
- * 上传证明前/待审核/已打回记录会跟随订单成本变化；取消垫付或删除行时，
- * 只清理尚未进入审核流程的记录，已审核/已付款的记录保留，避免影响财务流程。
+ * 只有还未上传证明的报销可以随订单行一起移除。
  */
 function syncOrderAdvanceReimbursements(
   db: Database.Database,
   order: { id: string; code: string; order_date: string },
   products: Array<Record<string, unknown>>,
   lineIds: string[],
-  actor: AdvanceActor
+  actor: AdvanceActor,
+  previousLineIds = new Set<string>()
 ) {
-  const existing = db.prepare("SELECT id,source_line_id,status,amount_adjusted FROM reimbursements_simple WHERE order_id=? AND source_line_id<>''").all(order.id) as Array<{ id: string; source_line_id: string; status: string; amount_adjusted: number }>;
+  const existing = db.prepare(`SELECT r.id,r.source_line_id,r.status,r.amount_adjusted,
+    EXISTS(SELECT 1 FROM reimbursement_attachments a WHERE a.reimbursement_id=r.id) AS has_attachment
+    FROM reimbursements_simple r WHERE r.order_id=? AND r.source_line_id<>''`).all(order.id) as Array<{ id: string; source_line_id: string; status: string; amount_adjusted: number; has_attachment: number }>;
   const byLine = new Map(existing.map((row) => [row.source_line_id, row]));
   const kept = new Set<string>();
   const department = employeeDepartment(db, actor.uid);
@@ -1485,16 +1682,17 @@ function syncOrderAdvanceReimbursements(
     const lineId = lineIds[index];
     if (!lineId || !product.advance) return;
     const amount = advanceLineAmount(product);
-    if (amount <= 0) throw new Error(`第 ${index + 1} 项已开启个人垫付，请填写成本`);
     const item = advanceItemName(product);
-    const note = `订单 ${order.code} 个人垫付自动生成`;
+    const includedCosts = product.advance_scope === 'extras' ? normalizeExtraCosts(product.extra_costs)
+      .filter((extra) => extra.included_in_advance && lineTotalYuan(extra) > 0).map((extra) => text(extra.name) || text(product.name)) : [];
+    const note = `订单 ${order.code} 个人垫付自动生成${includedCosts.length ? ` · 额外成本：${includedCosts.join('、')}` : ''}`;
     const row = byLine.get(lineId);
     if (!row) {
       if (!actor.name) throw new Error('个人垫付需要当前录入人身份');
       const id = uuid();
       db.prepare('INSERT INTO reimbursements_simple(id,employee,item,amount,advance_date,order_id,invoice,note,created_at,employee_uid,source_line_id,department,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(id, actor.name, item, amount, order.order_date, order.id, '', note, now(), actor.uid, lineId, department, 'pending_proof');
-      recordAudit(db, { actorName: actor.name, actorUid: actor.uid, action: 'create_advance', entityType: 'reimbursement', entityId: id, detail: { order_id: order.id, order_code: order.code, amount, status: 'pending_proof' } });
+      recordAudit(db, { actorName: actor.name, actorUid: actor.uid, action: 'create_advance', entityType: 'reimbursement', entityId: id, detail: { order_id: order.id, order_code: order.code, amount, advance_scope: product.advance_scope, status: 'pending_proof' } });
     } else if (['pending_proof', 'pending_review', 'rejected'].includes(row.status)) {
       // 待上传证明且未申请过改金额时，金额跟随订单成本；已提交审核或已手动改金额后，
       // 订单成本变化不得覆盖报销金额，金额调整必须走“申请修改金额”并留下审批记录。
@@ -1509,11 +1707,9 @@ function syncOrderAdvanceReimbursements(
     kept.add(lineId);
   });
   for (const row of existing) {
-    if (kept.has(row.source_line_id)) continue;
-    if (!['pending_proof', 'pending_review', 'rejected'].includes(row.status)) continue;
-    const files = db.prepare('SELECT storage_path FROM reimbursement_attachments WHERE reimbursement_id=?').all(row.id) as Array<{ storage_path: string }>;
+    if (kept.has(row.source_line_id) || !previousLineIds.has(row.source_line_id)) continue;
+    if (row.status !== 'pending_proof' || row.has_attachment) throw new Error('有产品行关联已上传证明或已提交的报销，请先在报销流程中处理');
     db.prepare('DELETE FROM reimbursements_simple WHERE id=?').run(row.id);
-    for (const file of files) removeAttachmentFile(file.storage_path);
     recordAudit(db, { actorName: actor.name, actorUid: actor.uid, action: 'delete_advance', entityType: 'reimbursement', entityId: row.id, detail: { order_id: order.id, order_code: order.code } });
   }
 }
@@ -1548,15 +1744,15 @@ function hydrateOrders(rows: Array<Record<string, unknown>>): Array<Record<strin
   };
   for (const part of chunkIds(ids)) {
     const marks = part.map(() => '?').join(',');
-    for (const item of db.prepare(`SELECT op.order_id,op.id AS line_id,op.catalog_item_id AS catalog_id,op.name,op.specification,op.remark,op.unit,op.quantity,op.unit_price / 100.0 AS unit_price,op.subtotal / 100.0 AS subtotal,qi.category
+    for (const item of db.prepare(`SELECT op.order_id,op.id AS line_id,op.catalog_item_id AS catalog_id,op.name,op.specification,op.remark,op.unit,op.quantity,op.unit_price / 100.0 AS unit_price,op.subtotal / 100.0 AS subtotal,op.advance_scope,qi.category
       FROM order_products op LEFT JOIN catalog_quote_items qi ON qi.id=op.catalog_item_id WHERE op.order_id IN (${marks}) ORDER BY op.order_id,op.position`).all(...part) as Array<Record<string, unknown>>) {
       push(productsByOrder, item.order_id, item);
     }
-    for (const item of db.prepare(`SELECT order_id,catalog_item_id AS catalog_id,parent_line_id,name,vendor,unit,quantity,unit_price / 100.0 AS unit_price,subtotal / 100.0 AS subtotal
+    for (const item of db.prepare(`SELECT id AS line_id,order_id,catalog_item_id AS catalog_id,parent_line_id,product_line_id,name,vendor,unit,quantity,unit_price / 100.0 AS unit_price,subtotal / 100.0 AS subtotal,included_in_advance
       FROM order_costs WHERE order_id IN (${marks}) ORDER BY order_id,position`).all(...part) as Array<Record<string, unknown>>) {
       push(costsByOrder, item.order_id, item);
     }
-    for (const item of db.prepare(`SELECT r.order_id,r.id,r.employee,r.item,r.amount / 100.0 AS amount,r.advance_date AS date,r.invoice,r.note,r.status,r.source_line_id,
+    for (const item of db.prepare(`SELECT r.order_id,r.id,r.employee,r.item,r.amount / 100.0 AS amount,r.advance_date AS date,r.invoice,r.note,r.status,r.source_line_id,r.amount_adjusted,
       (SELECT ra.id FROM reimbursement_attachments ra WHERE ra.reimbursement_id=r.id ORDER BY ra.created_at DESC LIMIT 1) AS attachment_id,
       (SELECT COUNT(*) FROM reimbursement_attachments ra WHERE ra.reimbursement_id=r.id) AS attachment_count
       FROM reimbursements_simple r WHERE r.order_id IN (${marks}) ORDER BY r.order_id,r.advance_date,r.id`).all(...part) as Array<Record<string, unknown>>) {
@@ -1587,26 +1783,51 @@ function hydrateOrders(rows: Array<Record<string, unknown>>): Array<Record<strin
     const normalizedCosts = costsByOrder.get(orderId) || [];
     const rawCosts: Array<Record<string, unknown>> = normalizedCosts.length ? normalizedCosts : parseList(row.costs_json).map((cost) => ({ parent_line_id: '', ...(cost as Record<string, unknown>) }));
     // 额外成本不混入订单级主成本列表，而是挂回所属产品行，详情和编辑页可以按行展示/维护。
-    const costs = rawCosts.filter((cost) => !text(cost.parent_line_id)).map(({ order_id, parent_line_id, ...cost }) => cost);
+    const costs = rawCosts.filter((cost) => !text(cost.parent_line_id)).map(({ order_id, parent_line_id, line_id, included_in_advance, ...cost }) => cost);
     const pendingExtras = new Map<string, Array<Record<string, unknown>>>();
     for (const cost of rawCosts) {
       const parent = text(cost.parent_line_id);
       if (!parent) continue;
       const list = pendingExtras.get(parent) || [];
-      list.push({ ...cost, amount: Number(cost.subtotal ?? Number(cost.quantity || 0) * Number(cost.unit_price || 0)) });
+      list.push({ ...cost, included_in_advance: Boolean(cost.included_in_advance), amount: Number(cost.subtotal ?? Number(cost.quantity || 0) * Number(cost.unit_price || 0)) });
       pendingExtras.set(parent, list);
     }
     const products = (normalizedProducts.length ? normalizedProducts : parseList(row.products_json)).map((product): Record<string, any> => {
       const { order_id: _orderId, ...line } = product as Record<string, unknown>;
       return {
         ...line,
+        advance_scope: line.advance_scope === 'extras' ? 'extras' : 'line',
         extra_costs: pendingExtras.get(text(line.line_id)) || normalizeExtraCosts(line.extra_costs).map((extra) => ({ ...extra, amount: Number(extra.quantity || 0) * Number(extra.unit_price || 0) }))
       };
     });
-    const advances = (advancesByOrder.get(orderId) || []).map(({ order_id, ...item }) => ({ ...item, status: reimbursementStatusLabel(item.status) }));
-    // 订单行是否处于个人垫付以自动报销记录为准，刷新/再次编辑时仍能正确回显开关。
-    const advanceLineIds = new Set(advances.map((item) => text((item as Record<string, unknown>).source_line_id)).filter(Boolean));
-    const hydratedProducts = products.map((item) => ({ ...item, advance: advanceLineIds.has(text(item.line_id)) }));
+    if (costs.length && costs.some((cost) => !cost.product_line_id)) {
+      // 旧录入页按产品顺序保存有成本的行。只有快照与规范化明细完全对应时才恢复关联。
+      const snapshots = parseList(row.products_json);
+      const costSnapshots = snapshots.map((product, index) => ({ product, line: products[index] }))
+        .filter(({ product }) => Number(product.cost_unit) > 0);
+      if (snapshots.length === products.length && costSnapshots.length === costs.length && costSnapshots.every(({ product, line }, index) =>
+        line?.line_id && text(line.name) === text(product.name) && text(product.name) === text(costs[index].name) &&
+        text(product.vendor) === text(costs[index].vendor) && orderLineAmount(product.quantity, product.cost_unit) === Number(costs[index].subtotal || 0))) {
+        costs.forEach((cost, index) => { cost.product_line_id ||= costSnapshots[index].line.line_id; });
+      }
+    }
+    const advanceRows = advancesByOrder.get(orderId) || [];
+    const advanceByLine = new Map(advanceRows.filter((item) => item.source_line_id).map((item) => [text(item.source_line_id), item]));
+    const primaryCostByLine = new Map(costs.filter((cost) => cost.product_line_id).map((cost) => [text(cost.product_line_id), cost]));
+    const advances = advanceRows.map(({ order_id, amount_adjusted, ...item }) => ({ ...item, status: reimbursementStatusLabel(item.status) }));
+    const hydratedProducts = products.map((item) => {
+      const primary = primaryCostByLine.get(text(item.line_id));
+      if (primary && Number(primary.quantity) > 0) item.cost_unit = Number(primary.subtotal) / Number(primary.quantity);
+      const advance = advanceByLine.get(text(item.line_id));
+      if (!advance) return { ...item, advance: false };
+      const pendingProof = advance.status === 'pending_proof';
+      return { ...item, advance: true, advance_reimbursement: {
+        status: reimbursementStatusLabel(advance.status),
+        amount: Number(advance.amount),
+        locked: !pendingProof || Number(advance.attachment_count) > 0,
+        amount_tracks_cost: pendingProof && !advance.amount_adjusted
+      } };
+    });
     const { order_id, ...base } = row;
     return {
       ...base,
@@ -1850,7 +2071,7 @@ export function updateCustomerProfile(id: unknown, data: Record<string, unknown>
   db.transaction(() => {
     db.prepare('UPDATE customer_profiles SET name=?,tax_no=?,contact=?,phone=?,address=?,bank_name=?,bank_account=?,note=?,updated_at=? WHERE id=?')
       .run(values.name, values.tax_no, values.contact, values.phone, values.address, values.bank_name, values.bank_account, values.note, now(), targetId);
-    // 报价库按客户名称归属；客户改名时同步来源归属和报价条目快照，避免出现重复客户分组或旧名称匹配失效。
+    // 客户关联使用 ID，历史来源及没有来源的条目仍保留客户名称快照。
     if (existing.name !== values.name) {
       db.prepare("UPDATE catalog_sources SET owner_name=? WHERE kind='quote' AND owner_name=?").run(values.name, existing.name);
       db.prepare('UPDATE catalog_quote_items SET customer_name=? WHERE customer_name=?').run(values.name, existing.name);
@@ -1869,8 +2090,8 @@ export function deleteCustomerProfile(id: unknown, actor?: CustomerProfileActor)
   const usage = db.prepare(`SELECT
       (SELECT COUNT(*) FROM orders_simple WHERE customer_id=?) AS orders,
       (SELECT COUNT(*) FROM projects_simple WHERE customer_id=?) AS projects,
-      (SELECT COUNT(*) FROM catalog_sources WHERE kind='quote' AND active=1 AND owner_name=?) AS sources`)
-    .get(targetId, targetId, existing.name) as { orders: number; projects: number; sources: number };
+      (SELECT COUNT(*) FROM catalog_quote_customers WHERE customer_id=?) AS sources`)
+    .get(targetId, targetId, targetId) as { orders: number; projects: number; sources: number };
   if (usage.orders || usage.projects || usage.sources) throw new Error('该客户已有订单、项目或报价库，不能删除');
   db.prepare('DELETE FROM customer_profiles WHERE id=?').run(targetId);
   recordAudit(db, { actorName: actor?.name, actorUid: actor?.uid, action: 'delete_customer_profile', entityType: 'customer_profile', entityId: targetId, detail: { name: existing.name } });
@@ -2234,7 +2455,7 @@ export function createOrder(data: Record<string, unknown>) {
   const designer = text(data.designer);
   const planner = text(data.planner);
   const executionCompany = text(data.execution_company);
-  const products = sanitizeLines(Array.isArray(data.products) ? data.products as Array<Record<string, unknown>> : [], 'name').map((item): Record<string, unknown> => ({ ...item, extra_costs: normalizeExtraCosts(item.extra_costs) }));
+  const products = sanitizeProducts(Array.isArray(data.products) ? data.products as Array<Record<string, unknown>> : []);
   const costs = sanitizeLines(Array.isArray(data.costs) ? data.costs as Array<Record<string, unknown>> : [], 'name');
   const extraCosts = flattenExtraCosts(products);
   if (!products.length) throw new Error('请至少填写一项产品');
@@ -2242,9 +2463,7 @@ export function createOrder(data: Record<string, unknown>) {
     if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) throw new Error('产品和成本数量必须大于 0');
     if (!Number.isFinite(Number(item.unit_price)) || Number(item.unit_price) < 0) throw new Error('产品和成本单价不能为负数');
   }
-  for (const [index, item] of products.entries()) {
-    if (item.advance && advanceLineAmount(item) <= 0) throw new Error(`第 ${index + 1} 项已开启个人垫付，请填写成本`);
-  }
+  validateOrderAdvances(products);
   // 个人垫付报销归属当前录入人；UID 仅接受可信身份传入的值。
   const advanceActor: AdvanceActor = {
     name: text(data.advance_employee) || text(data.created_by) || '填写人',
@@ -2277,7 +2496,7 @@ export function updateOrder(id: string, data: Record<string, unknown>) {
   const existingHydrated = hydrateOrder(existing);
   const existingProducts = existingHydrated.products as Array<Record<string, unknown>>;
   const existingCosts = existingHydrated.costs as Array<Record<string, unknown>>;
-  const products = sanitizeLines(Array.isArray(data.products) ? data.products as Array<Record<string, unknown>> : existingProducts.length ? existingProducts : parseList(existing.products_json), 'name').map((item): Record<string, unknown> => ({ ...item, extra_costs: normalizeExtraCosts(item.extra_costs) }));
+  const products = sanitizeProducts(Array.isArray(data.products) ? data.products as Array<Record<string, unknown>> : existingProducts.length ? existingProducts : parseList(existing.products_json));
   const costs = sanitizeLines(Array.isArray(data.costs) ? data.costs as Array<Record<string, unknown>> : existingCosts.length ? existingCosts : parseList(existing.costs_json), 'name');
   const extraCosts = flattenExtraCosts(products);
   if (!products.length) throw new Error('请至少保留一项产品');
@@ -2289,9 +2508,7 @@ export function updateOrder(id: string, data: Record<string, unknown>) {
     if (!Number.isFinite(Number(item.quantity)) || Number(item.quantity) <= 0) throw new Error('产品和成本数量必须大于 0');
     if (!Number.isFinite(Number(item.unit_price)) || Number(item.unit_price) < 0) throw new Error('产品和成本单价不能为负数');
   }
-  for (const [index, item] of products.entries()) {
-    if (item.advance && advanceLineAmount(item) <= 0) throw new Error(`第 ${index + 1} 项已开启个人垫付，请填写成本`);
-  }
+  validateOrderAdvances(products);
   const advanceActor: AdvanceActor = {
     name: text(data.advance_employee) || text(data.created_by) || text(existing.created_by),
     uid: Number.isSafeInteger(Number(data.advance_employee_uid)) && Number(data.advance_employee_uid) > 0 ? Number(data.advance_employee_uid) : null
@@ -2312,7 +2529,8 @@ export function updateOrder(id: string, data: Record<string, unknown>) {
   db.transaction(() => {
     db.prepare(`UPDATE orders_simple SET project_id=?,customer_id=?,service_name=?,quantity=?,unit=?,quote_amount=?,cost_amount=?,order_date=?,delivery_date=?,order_source=?,designer=?,planner=?,execution_company=?,created_by=?,status=?,payment_status=?,note=?,specification=?,products_json=?,costs_json=? WHERE id=?`).run(targetProjectId, targetCustomerId, service, Number(products[0]?.quantity || existing.quantity), text(products[0]?.unit || existing.unit), quote, cost, text(data.order_date || existing.order_date), deliveryDate, orderSource, designer, planner, executionCompany, text(data.created_by || existing.created_by), normalizeOrderStatus(data.status || existing.status), text(data.payment_status || existing.payment_status), text(data.note), text(products[0]?.specification || existing.specification), JSON.stringify(products), JSON.stringify(costs), id);
     const lineIds = syncNormalizedOrderLines(db, id, products, costs);
-    syncOrderAdvanceReimbursements(db, { id, code: text(existing.code), order_date: text(data.order_date || existing.order_date) }, products, lineIds, advanceActor);
+    const previousLineIds = new Set(existingProducts.map((product) => text(product.line_id)));
+    syncOrderAdvanceReimbursements(db, { id, code: text(existing.code), order_date: text(data.order_date || existing.order_date) }, products, lineIds, advanceActor, previousLineIds);
   })();
   return hydrateOrder(db.prepare(`SELECT o.*,c.name customer_name,p.name project_name,p.owner project_owner FROM orders_simple o JOIN customer_profiles c ON c.id=o.customer_id JOIN projects_simple p ON p.id=o.project_id WHERE o.id=?`).get(id) as Record<string, unknown>);
 }
@@ -2722,13 +2940,13 @@ export function addOrderAttachment(orderId: string, file: { name: string; data: 
   return db.prepare('SELECT id,order_id,file_name,mime_type,file_size,attachment_kind,created_at FROM order_attachments WHERE id=?').get(id);
 }
 
-export function importCatalog(rows: Array<Record<string, unknown>>, sourceId = '', options: { replace?: boolean; actorName?: string; actorUid?: number | null } = {}) {
+export function importCatalog(rows: Array<Record<string, unknown>>, sourceId = '', options: { replace?: boolean; actorName?: string; actorUid?: number | null; workbook?: { name: string; data: Buffer } } = {}) {
   const db = getOrderDb();
-  const source = sourceId ? db.prepare('SELECT * FROM catalog_sources WHERE id=?').get(sourceId) as Record<string, unknown> | undefined : undefined;
+  const source = sourceId ? db.prepare('SELECT * FROM catalog_sources WHERE id=? AND active=1').get(sourceId) as Record<string, unknown> | undefined : undefined;
   if (sourceId && !source) throw new Error('资料库来源不存在');
   const kind = text(source?.kind) === 'cost' ? 'cost' : 'quote';
   const insertQuote = db.prepare(`INSERT INTO catalog_quote_items(id,source_id,active,item_no,category,name,specification,unit,estimated_quantity,price_incl_tax,max_price,customer_name,project_name,remark,source_file,source_sheet,source_type,raw_data,created_at)
-    VALUES(@id,@sourceId,1,@itemNo,@category,@name,@specification,@unit,@estimatedQuantity,@price,@maxPrice,@customerName,@projectName,@remark,@sourceFile,@sourceSheet,@sourceType,@raw,@createdAt) ON CONFLICT(category,name,customer_name,project_name,specification,estimated_quantity) DO UPDATE SET source_id=excluded.source_id,active=1,item_no=excluded.item_no,unit=excluded.unit,price_incl_tax=excluded.price_incl_tax,max_price=excluded.max_price,remark=excluded.remark,source_file=excluded.source_file,source_sheet=excluded.source_sheet,source_type=excluded.source_type,raw_data=excluded.raw_data`);
+    VALUES(@id,@sourceId,1,@itemNo,@category,@name,@specification,@unit,@estimatedQuantity,@price,@maxPrice,@customerName,@projectName,@remark,@sourceFile,@sourceSheet,@sourceType,@raw,@createdAt) ON CONFLICT(COALESCE(source_id,''),category,name,customer_name,project_name,specification,estimated_quantity) DO UPDATE SET active=1,item_no=excluded.item_no,unit=excluded.unit,price_incl_tax=excluded.price_incl_tax,max_price=excluded.max_price,remark=excluded.remark,source_file=excluded.source_file,source_sheet=excluded.source_sheet,source_type=excluded.source_type,raw_data=excluded.raw_data`);
   const insertCost = db.prepare(`INSERT INTO catalog_cost_items(id,source_id,active,item_no,category,name,specification,unit,supplier_name,cost_unit,min_quantity,remark,source_file,source_sheet,source_type,raw_data,created_at)
     VALUES(@id,@sourceId,1,@itemNo,@category,@name,@specification,@unit,@supplierName,@cost,@minQuantity,@remark,@sourceFile,@sourceSheet,@sourceType,@raw,@createdAt) ON CONFLICT(category,name,supplier_name,specification) DO UPDATE SET source_id=excluded.source_id,active=1,item_no=excluded.item_no,unit=excluded.unit,cost_unit=excluded.cost_unit,min_quantity=excluded.min_quantity,remark=excluded.remark,source_file=excluded.source_file,source_sheet=excluded.source_sheet,source_type=excluded.source_type,raw_data=excluded.raw_data`);
   return db.transaction(() => {
@@ -2745,7 +2963,7 @@ export function importCatalog(rows: Array<Record<string, unknown>>, sourceId = '
       const specification = text(row.specification || row['规格和技术要求'] || row['规格/尺寸'] || row['备注'] || '');
       const unit = text(row.unit || row['单位'] || '项');
       const itemNo = text(row.item_no || row['序号'] || count + 1);
-      const sourceFile = text(source?.source_file || row.source_file);
+      const sourceFile = options.workbook?.name || text(row.source_file || source?.source_file);
       const sourceSheet = text(row.source_sheet);
       const sourceType = source ? String(source.kind === 'cost' ? 'supplier_cost' : 'customer_quote') : 'upload';
       const raw = JSON.stringify(row);
@@ -2756,7 +2974,7 @@ export function importCatalog(rows: Array<Record<string, unknown>>, sourceId = '
         insertCost.run({ id: uuid(), sourceId: sourceId || null, itemNo, category, name, specification, unit, supplierName, cost: excelMoney(cost), minQuantity: text(row.min_quantity || row['起订量'] || ''), remark, sourceFile, sourceSheet, sourceType, raw, createdAt: now() });
       } else {
         const quote = row.unit_price ?? row.quote_unit ?? row.price_incl_tax ?? row['单价'] ?? row['报价'] ?? row['报价单价'] ?? row['含税投标单价报价'] ?? row['含税单价（元）'] ?? row['含税单价'] ?? 0;
-        // 一个报价库对应一个客户：客户名统一取资料库来源名称，保证与订单客户列表、报价匹配口径一致。
+        // 有来源的报价由报价库关联客户；保留旧接口使用的名称快照。
         const customerName = text(source ? owner : (row.customer_name || row['客户'] || row['公司'] || row['企业']));
         const projectName = text(row.project_name || row['项目'] || row['项目名称'] || '');
         const estimatedQuantity = text(row.estimated_quantity || row['预估数量'] || '');
@@ -2766,11 +2984,35 @@ export function importCatalog(rows: Array<Record<string, unknown>>, sourceId = '
     }
     if (source) {
       const summary = JSON.stringify({ rows: rows.length, imported: count, replaced: Boolean(options.replace), imported_at: now() });
-      db.prepare("UPDATE catalog_sources SET source_file=COALESCE(NULLIF(?,''),source_file),source_method='upload',import_summary_json=?,updated_at=? WHERE id=?").run(text(rows[0]?.source_file), summary, now(), sourceId);
-      if (kind === 'quote') ensureCustomerProfile(db, text(source.owner_name));
+      db.prepare("UPDATE catalog_sources SET source_file=COALESCE(NULLIF(?,''),source_file),source_method='upload',import_summary_json=?,updated_at=? WHERE id=?").run(options.workbook?.name || text(rows[0]?.source_file), summary, now(), sourceId);
+      if (kind === 'quote' && options.workbook) {
+        db.prepare('INSERT INTO catalog_quote_workbooks(source_id,file_data) VALUES(?,?) ON CONFLICT(source_id) DO UPDATE SET file_data=excluded.file_data').run(sourceId, options.workbook.data);
+      }
       recordAudit(db, { actorName: options.actorName, actorUid: options.actorUid ?? null, action: options.replace ? 'replace_catalog' : 'import_catalog', entityType: 'catalog_source', entityId: sourceId, detail: { rows: rows.length, imported: count } });
     }
     return count;
+  })();
+}
+
+export function importCatalogWorkbook(
+  rows: Array<Record<string, unknown>>, sourceId: string, source: { kind: string; owner_name: string; library_name: string },
+  workbook: { name: string; data: Buffer }, replace: boolean, actor: CatalogActor
+) {
+  const db = getOrderDb();
+  return db.transaction(() => {
+    let id = sourceId;
+    const kind = id
+      ? (db.prepare('SELECT kind FROM catalog_sources WHERE id=? AND active=1').get(id) as { kind: string } | undefined)?.kind
+      : source.kind;
+    if (kind !== 'quote' && kind !== 'cost') throw new Error('请选择资料库来源');
+    if (!rows.length && kind === 'cost') throw new Error('文件中没有可导入的成本条目');
+    if (!id) {
+      const created = createCatalogSource({ ...source, source_file: workbook.name, source_method: 'upload' }) as { id: string };
+      id = created.id;
+      recordAudit(db, { actorName: actor.name, actorUid: actor.uid, action: 'create', entityType: 'catalog_source', entityId: id });
+    }
+    const imported = importCatalog(rows, id, { workbook, replace, actorName: actor.name, actorUid: actor.uid });
+    return { source_id: id, imported };
   })();
 }
 

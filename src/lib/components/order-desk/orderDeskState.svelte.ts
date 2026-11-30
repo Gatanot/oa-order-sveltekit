@@ -3,6 +3,7 @@ import { pushState, replaceState } from "$app/navigation";
 import type * as XLSXType from "xlsx";
 import type { PublicArtifactVisitor } from "$lib/artifact-visitor";
 import { api, appPath, currentAppPath } from "$lib/api";
+import { hasProductDetails, orderAdvanceAmount, orderLineAmount, pairOrderCosts, type OrderAdvanceScope } from "$lib/order-lines";
 import { hasAnyRole, orderCreateRoles, orderDeleteRoles, orderExportRoles, orderManageRoles, orderViewAllRoles, reimbursementActionRoles, reimbursementViewAllRoles, catalogViewRoles, catalogManageRoles, employeeManageRoles, executionCompanyManageRoles } from "$lib/permissions";
 
 const apiFetch = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -33,6 +34,7 @@ const apiFetch = (input: RequestInfo | URL, init?: RequestInit) => {
     source_id?: string;
     library_kind?: "quote" | "cost";
     source_owner?: string;
+    source_library?: string;
     source_file?: string;
     library_file?: string;
   };
@@ -50,6 +52,7 @@ const apiFetch = (input: RequestInfo | URL, init?: RequestInit) => {
     min_quantity?: string;
     remark?: string;
   };
+  type SupplierOption = { vendor: string; cost?: CostCatalog };
   type ExecutionCompanyRow = { id: string; name: string; sort_order: number; created_at: string; updated_at: string };
   type Order = {
     id: string;
@@ -131,6 +134,7 @@ export function createOrderDesk(data: Data) {
   let projects = $state(data.projects);
   let catalogQuote = $state<QuoteCatalog[]>(data.catalog?.quote || []);
   let catalogCost = $state<CostCatalog[]>(data.catalog?.cost || []);
+  const catalogSuppliers = $derived(catalogCost.map((cost) => ({ cost, vendor: costVendorOf(cost) })).filter(({ vendor }) => vendor));
   let employees = $state(data.employees);
   let catalogSources = $state(data.catalogSources || []);
   // 报价库有近万条记录，不再随首屏下发：进到需要它的页面（报价库、订单录入）才拉取。
@@ -156,7 +160,6 @@ export function createOrderDesk(data: Data) {
   let plannerUid = $state<number | null>(null);
   let executionCompany = $state("");
   let executionCompanies = $state<ExecutionCompanyRow[]>(data.executionCompanies || []);
-  let costPickerIndex = $state<number | null>(null);
   let paymentStatus = $state("未结款");
   let status = $state("已提交");
   let products = $state<Array<Record<string, any>>>([]);
@@ -213,6 +216,7 @@ export function createOrderDesk(data: Data) {
   let catalogSourceName = $state("");
   let catalogSourceLibraryName = $state("");
   let catalogSourceFile = $state<File | null>(null);
+  let catalogSourceFileError = $state("");
   let reimbursementRejectOpen = $state(false);
   let reimbursementRejectReason = $state("");
   let reimbursementRejectIds = $state<string[]>([]);
@@ -1278,16 +1282,13 @@ export function createOrderDesk(data: Data) {
     const value = Number(extra?.amount);
     return Number.isFinite(value) && value >= 0 ? value : 0;
   }
-  function productCostTotal(product: any): number {
-    const primary = Number(product?.quantity || 0) * Number(product?.cost_unit || 0);
-    const extras = (Array.isArray(product?.extra_costs) ? product.extra_costs : []).reduce((sum: number, extra: any) => sum + extraCostAmount(extra), 0);
-    return primary + extras;
-  }
   // 额外成本只作为订单行内的机动补充，不匹配资料库，提交时转换成服务端成本行结构。
   function normalizedExtraCosts(product: any) {
     return (Array.isArray(product?.extra_costs) ? product.extra_costs : [])
       .filter((extra: any) => String(extra?.name || '').trim() || String(extra?.vendor || '').trim() || extraCostAmount(extra) > 0)
       .map((extra: any) => ({
+        line_id: extra.line_id,
+        included_in_advance: extra.included_in_advance === true,
         name: String(extra.name || '').trim() || String(product?.name || '').trim(),
         vendor: String(extra.vendor || '').trim(),
         unit: '项',
@@ -1298,29 +1299,50 @@ export function createOrderDesk(data: Data) {
   async function submitOrder(event: SubmitEvent) {
     event.preventDefault();
     const hasName = (value: string) => String(value || '').trim().length > 0;
+    const incompleteIndex = products.findIndex((item) => !hasName(item.name) && hasProductDetails(item));
+    if (incompleteIndex >= 0) {
+      notify(`第 ${incompleteIndex + 1} 项已填写明细，请补充产品名称`, true);
+      (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>(`[data-product-name="${incompleteIndex}"]`)?.focus();
+      return;
+    }
+    for (const [index, product] of products.entries()) {
+      const incompleteExtra = (product.extra_costs || []).findIndex((extra: any) =>
+        (String(extra.name || '').trim() || String(extra.vendor || '').trim()) && String(extra.amount ?? '').trim() === '');
+      if (incompleteExtra < 0) continue;
+      notify(`请填写第 ${index + 1} 项的第 ${incompleteExtra + 1} 笔额外成本金额`, true);
+      (event.currentTarget as HTMLFormElement).querySelector<HTMLInputElement>(`[data-extra-amount="${index}:${incompleteExtra}"]`)?.focus();
+      return;
+    }
+    const advanceIndex = products.findIndex((item) => item.advance && !(orderAdvanceAmount(item) > 0));
+    if (advanceIndex >= 0) {
+      const extrasOnly = products[advanceIndex].advance_scope === 'extras';
+      notify(`第 ${advanceIndex + 1} 项${extrasOnly ? '请选择有金额的额外成本' : '已开启个人垫付，请填写成本'}`, true);
+      const form = event.currentTarget as HTMLFormElement;
+      const field = extrasOnly
+        ? form.querySelector(`[data-extra-advance="${advanceIndex}"]:not(:disabled), [data-add-extra="${advanceIndex}"]`)
+        : form.querySelector(`[data-product-cost="${advanceIndex}"]`);
+      (field as HTMLElement | null)?.focus();
+      return;
+    }
     // 成本和产品明细是订单的最小可保存单位；勾选个人垫付的行由服务端在保存时自动生成报销。
     const validProducts = products
       .filter((item) => hasName(item.name))
-      .map((item: Record<string, any>): Record<string, any> => ({ ...item, extra_costs: normalizedExtraCosts(item) }));
+      .map(({ advance_reimbursement: _advance, ...item }: Record<string, any>): Record<string, any> => ({ ...item, extra_costs: normalizedExtraCosts(item) }));
     // 主成本随产品明细自动匹配；额外成本保存在产品行内，由服务端一并计入订单总成本。
     const validCosts = validProducts
-      .filter((item) => Number(item.cost_unit) > 0)
+      .filter((item) => Number(item.cost_unit) > 0 || String(item.vendor || '').trim())
       .map((item) => ({
         name: item.name,
         vendor: String(item.vendor || "").trim(),
         unit: item.unit || "项",
         quantity: item.quantity,
         unit_price: item.cost_unit,
-        subtotal: (Number(item.quantity || 0) * Number(item.cost_unit || 0)).toFixed(2),
+        subtotal: orderLineAmount(item.quantity, item.cost_unit).toFixed(2),
         catalog_id: item.cost_catalog_id,
+        product_line_id: item.line_id,
       }));
     if (!validProducts.length) {
       notify("请至少添加一项产品", true);
-      return;
-    }
-    const advanceIndex = validProducts.findIndex((item) => item.advance && !(productCostTotal(item) > 0));
-    if (advanceIndex >= 0) {
-      notify(`第 ${advanceIndex + 1} 项已开启个人垫付，请填写成本`, true);
       return;
     }
     const hasAdvance = validProducts.some((item) => item.advance);
@@ -1401,7 +1423,9 @@ export function createOrderDesk(data: Data) {
   function deleteCatalogSource(source: any) {
     if (!source?.id) return;
     const count = Number(source.item_count || 0);
-    askConfirm("删除资料库", `确认删除「${source.owner_name}${source.library_name ? " · " + source.library_name : ""}」？该库下 ${count} 条资料会一起移除，已保存的订单不受影响。`, async () => {
+    const title = source.kind === "quote" ? "删除报价库" : "删除成本库";
+    const name = source.library_name || source.owner_name;
+    askConfirm(title, `确认删除「${name}」？该库下 ${count} 条资料会一起移除，已保存的订单不受影响。`, async () => {
       busy = true;
       try {
         await api.delete("/api/catalog/sources", { id: source.id });
@@ -1467,34 +1491,43 @@ export function createOrderDesk(data: Data) {
   function setExecutionCompanies(rows: ExecutionCompanyRow[]) {
     executionCompanies = Array.isArray(rows) ? rows : [];
   }
-  function toggleCostPicker(index: number) {
-    costPickerIndex = costPickerIndex === index ? null : index;
-  }
-  // 成本单价可从成本库中选择：优先按产品名匹配，其次结合当前客户/项目上下文排序。
-  function costOptions(index: number) {
+  function supplierOptions(index: number, query: string): SupplierOption[] {
     const product = products[index];
-    const keyword = String(product?.name || "").trim().toLowerCase();
-    return catalogCost
-      .filter((item) => item.cost_unit > 0)
-      .filter((item) => !keyword || item.name.toLowerCase().includes(keyword) || keyword.includes(item.name.toLowerCase()))
-      .sort((a, b) => (b.name.toLowerCase() === keyword ? 1 : 0) - (a.name.toLowerCase() === keyword ? 1 : 0))
-      .slice(0, 8);
+    const productName = String(product?.name || '').trim().toLowerCase();
+    const keyword = query.trim().toLowerCase();
+    const limit = 8;
+    if (!productName && !keyword) return [];
+    const suppliers = catalogSuppliers.filter(({ vendor }) => vendor.toLowerCase().includes(keyword));
+    const options: SupplierOption[] = suppliers.filter(({ cost }) =>
+      productName && cost.name.toLowerCase().includes(productName) && cost.cost_unit > 0 && sameCostUnit(product.unit, cost.unit)
+    ).sort((a, b) => Number(b.cost.name.trim().toLowerCase() === productName) - Number(a.cost.name.trim().toLowerCase() === productName)).slice(0, limit);
+    if (!keyword) return options;
+    const seen = new Set(options.map(({ vendor }) => vendor.toLowerCase()));
+    for (const { vendor } of suppliers) {
+      if (options.length >= limit) break;
+      const key = vendor.toLowerCase();
+      if (seen.has(key)) continue;
+      options.push({ vendor });
+      seen.add(key);
+    }
+    return options;
   }
-  function applyCostOption(index: number, item: CostCatalog) {
-    if (!products[index]) return;
+  function applySupplierOption(index: number, option: SupplierOption, manual = true) {
+    const product = products[index];
+    if (!product) return;
+    if (!option.cost) {
+      updateProduct(index, 'vendor', option.vendor);
+      return;
+    }
     products[index] = {
-      ...products[index],
-      name: products[index].name || item.name,
-      unit: products[index].unit && products[index].unit !== "项" ? products[index].unit : (item.unit || "项"),
-      cost_unit: (item.cost_unit / 100).toFixed(2),
-      vendor: costVendorOf(item) || "成本库",
-      cost_catalog_id: item.id,
-      cost_manual: true,
+      ...product,
+      cost_unit: (option.cost.cost_unit / 100).toFixed(2),
+      vendor: option.vendor,
+      cost_catalog_id: option.cost.id,
+      cost_manual: manual,
     };
     products = [...products];
-    costPickerIndex = null;
-    orderFormDirty = true;
-    notify(`已从成本库选择：${item.name}`);
+    if (manual) orderFormDirty = true;
   }
   async function togglePaymentStatus(order: any) {
     if (!desk.canManageOrders) {
@@ -1526,8 +1559,18 @@ export function createOrderDesk(data: Data) {
     notify("当前身份没有维护报价成本库的权限", true);
     return false;
   }
+  async function updateQuoteCustomer(sourceId: string, customerId: string, linked: boolean) {
+    await api.patch("/api/catalog/sources", { source_id: sourceId, customer_id: customerId, linked });
+    catalogSources = catalogSources.map((source: Record<string, any>) => {
+      if (source.id !== sourceId) return source;
+      const ids = new Set<string>(source.customer_ids || []);
+      if (linked) ids.add(customerId);
+      else ids.delete(customerId);
+      return { ...source, customer_ids: [...ids] };
+    });
+  }
   async function previewCatalogFile(file: File, targetId = "") {
-    if (!requireCatalogManager()) return;
+    if (busy || !requireCatalogManager()) return;
     busy = true;
     catalogImportPreview = null;
     try {
@@ -1537,18 +1580,24 @@ export function createOrderDesk(data: Data) {
       const response = await apiFetch("/api/catalog/import", { method: "POST", body: form });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error?.message || result.message || "文件解析失败");
+      if (!targetId && (!catalogSourceOpen || catalogSourceFile !== file)) return;
       catalogImportFile = file;
       catalogImportOwner = "";
       catalogImportLibraryName = "";
       catalogImportTargetId = targetId;
       catalogImportPreview = result.data;
     } catch (e) {
-      notify(e instanceof Error ? e.message : "文件解析失败", true);
+      const message = e instanceof Error ? e.message : "文件解析失败";
+      if (targetId) notify(message, true);
+      else if (catalogSourceOpen && catalogSourceFile === file) catalogSourceFileError = message;
     } finally { busy = false; }
   }
-  function onCatalogSourceFileChange(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    catalogSourceFile = input.files?.[0] || null;
+  function setCatalogSourceFile(file: File | null) {
+    catalogSourceFileError = !file ? "" :
+      !/\.(xlsx?|csv)$/i.test(file.name) ? "请选择 XLSX、XLS 或 CSV 文件。" :
+      !file.size ? "文件为空，请换一个文件。" :
+      file.size > 10 * 1024 * 1024 ? "资料库文件不能超过 10 MB。" : "";
+    catalogSourceFile = catalogSourceFileError ? null : file;
   }
   function cancelCatalogImport() {
     catalogImportFile = null;
@@ -1557,19 +1606,19 @@ export function createOrderDesk(data: Data) {
     catalogImportTargetId = "";
     catalogImportPreview = null;
   }
-  function openCatalogSourceForm(customerName = "") {
+  function openCatalogSourceForm() {
     if (!requireCatalogManager()) return;
-    catalogSourceName = typeof customerName === "string" ? customerName : "";
+    catalogSourceName = "";
     catalogSourceLibraryName = "";
-    catalogSourceFile = null;
+    setCatalogSourceFile(null);
     catalogSourceOpen = true;
   }
   async function submitCatalogSourceForm() {
-    if (!requireCatalogManager()) return;
+    if (busy || !requireCatalogManager()) return;
     const owner = catalogSourceName.trim();
     const libraryName = catalogSourceLibraryName.trim();
-    if (!owner) {
-      notify(`请选择${catalogKind === "quote" ? "客户" : "厂商"}`, true);
+    if (catalogKind === "cost" && !owner) {
+      notify("请填写厂商名称", true);
       return;
     }
     if (!libraryName) {
@@ -1581,6 +1630,7 @@ export function createOrderDesk(data: Data) {
       return;
     }
     const file = catalogSourceFile;
+    catalogSourceFileError = "";
     await previewCatalogFile(file);
     if (!catalogImportPreview) return;
     catalogImportOwner = owner;
@@ -1588,7 +1638,7 @@ export function createOrderDesk(data: Data) {
     catalogSourceOpen = false;
     catalogSourceName = "";
     catalogSourceLibraryName = "";
-    catalogSourceFile = null;
+    setCatalogSourceFile(null);
   }
   function beginCatalogReupload(sourceId: string) {
     if (!requireCatalogManager()) return false;
@@ -1603,33 +1653,24 @@ export function createOrderDesk(data: Data) {
     await previewCatalogFile(file, catalogImportTargetId);
   }
   async function confirmCatalogImport() {
-    if (!requireCatalogManager() || !catalogImportFile || !catalogImportPreview?.valid_rows) return;
+    if (busy || !requireCatalogManager() || !catalogImportFile || !catalogImportPreview || (catalogKind === "cost" && !catalogImportPreview.valid_rows)) return;
     if (catalogImportTargetId) {
       const source = catalogSources.find((item) => item.id === catalogImportTargetId);
       const sourceName = source?.library_name || source?.owner_name || "当前资料库";
       if (!await requestConfirm("替换资料库", `将用新文件替换“${sourceName}”的全部有效条目，历史订单不受影响。确定继续吗？`)) return;
     }
-    if (!catalogImportTargetId && !catalogImportOwner.trim()) {
-      notify(`请选择${catalogKind === "quote" ? "客户" : "厂商"}`, true);
+    if (!catalogImportTargetId && catalogKind === "cost" && !catalogImportOwner.trim()) {
+      notify("请填写厂商名称", true);
       return;
     }
     busy = true;
     try {
-      let sourceId = catalogImportTargetId;
-      if (!sourceId) {
-        const source = await api.post<{ data: Record<string, any> }>("/api/catalog/sources", {
-          kind: catalogKind,
-          owner_name: catalogImportOwner.trim(),
-          library_name: catalogImportLibraryName.trim() || catalogImportFile.name.replace(/\.[^.]+$/, ""),
-          source_file: catalogImportFile.name,
-          source_method: "upload",
-          actor: creatorName || "财务人员"
-        });
-        sourceId = String(source.data.id);
-      }
       const form = new FormData();
       form.append("file", catalogImportFile, catalogImportFile.name);
-      form.append("source_id", sourceId);
+      form.append("source_id", catalogImportTargetId);
+      form.append("kind", catalogKind);
+      form.append("owner_name", catalogImportOwner.trim());
+      form.append("library_name", catalogImportLibraryName.trim());
       form.append("mode", "import");
       form.append("replace", "true");
       form.append("actor", creatorName || "财务人员");
@@ -1637,9 +1678,9 @@ export function createOrderDesk(data: Data) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error?.message || result.message || "文件导入失败");
       cancelCatalogImport();
-      catalogSourceId = sourceId;
+      catalogSourceId = result.data.source_id;
       await refresh();
-      notify(`已导入 ${result.data.imported} 条报价成本记录${result.data.ignored ? `，忽略 ${result.data.ignored} 条` : ""}`);
+      notify(catalogKind === "quote" ? "报价表已保存" : `已导入 ${result.data.imported} 条成本记录${result.data.ignored ? `，忽略 ${result.data.ignored} 条` : ""}`);
     } catch (e) { notify(e instanceof Error ? e.message : "文件导入失败", true); }
     finally { busy = false; }
   }
@@ -1708,7 +1749,7 @@ export function createOrderDesk(data: Data) {
   }
   // 固定厂商成本已并入产品明细：按同名把历史成本挂到产品行，无法对应的成本保留为仅含成本的明细行，避免编辑时丢失。
   function mergeCostsIntoProducts(productList: any[], costList: any[]): any[] {
-    const pending = (costList || []).map((item) => ({ ...item }));
+    const { pairs, remaining } = pairOrderCosts(productList || [], costList || []);
     // 成本以行合计展示；用合计/数量反算单价，避免两位小数单价导致行合计回显偏差。
     const costUnitOf = (cost: any, fallback: unknown) => {
       const subtotal = Number(cost?.subtotal);
@@ -1716,22 +1757,44 @@ export function createOrderDesk(data: Data) {
       if (Number.isFinite(subtotal) && subtotal > 0 && Number.isFinite(quantity) && quantity > 0) return subtotal / quantity;
       return cost?.unit_price ?? cost?.cost_unit ?? fallback ?? 0;
     };
-    const merged = (productList || []).map((product) => {
-      const name = String(product.name || "").trim().toLowerCase();
-      const index = name ? pending.findIndex((cost) => String(cost.name || "").trim().toLowerCase() === name) : -1;
+    const merged = pairs.map(({ product, cost }) => {
       const base = { vendor: "", cost_unit: 0, line_id: crypto.randomUUID(), advance: false, ...product };
-      if (index < 0) return base;
-      const [cost] = pending.splice(index, 1);
-      return { ...base, vendor: cost.vendor || "", cost_unit: costUnitOf(cost, base.cost_unit), cost_catalog_id: cost.catalog_id };
+      if (!cost) return base;
+      return { ...base, vendor: cost.vendor || "", cost_unit: costUnitOf(cost, base.cost_unit), cost_catalog_id: cost.catalog_id, cost_manual: !cost.catalog_id };
     });
-    for (const cost of pending) {
-      merged.push({ name: cost.name, unit: cost.unit || "项", quantity: cost.quantity ?? 1, unit_price: 0, cost_unit: costUnitOf(cost, 0), vendor: cost.vendor || "", specification: "", remark: "", cost_catalog_id: cost.catalog_id, line_id: crypto.randomUUID(), advance: false, extra_costs: [] });
+    for (const cost of remaining) {
+      merged.push({ name: cost.name, unit: cost.unit || "项", quantity: cost.quantity ?? 1, unit_price: 0, cost_unit: costUnitOf(cost, 0), vendor: cost.vendor || "", specification: "", remark: "", cost_catalog_id: cost.catalog_id, cost_manual: !cost.catalog_id, line_id: crypto.randomUUID(), advance: false, extra_costs: [] });
     }
     return merged;
   }
   function newProductRow() { return { name: "", quantity: 1, unit: "项", unit_price: 0, cost_unit: 0, vendor: "", subtotal: 0, specification: "", remark: "", line_id: crypto.randomUUID(), advance: false, extra_costs: [] }; }
   function addProduct() { products = [...products, newProductRow()]; orderFormDirty = true; }
-  function removeProduct(index: number) { products = products.filter((_, i) => i !== index); orderFormDirty = true; }
+  async function removeProduct(index: number) {
+    const product = products[index];
+    if (!product || product.advance_reimbursement?.locked) return;
+    if (product.advance_reimbursement && !await requestConfirm('删除产品', '保存订单时将同时移除该行待上传证明的报销。确定删除产品吗？')) return;
+    products = products.filter((item) => item.line_id !== product.line_id);
+    orderFormDirty = true;
+  }
+  async function setProductAdvance(index: number, enabled: boolean) {
+    const product = products[index];
+    if (!product || product.advance_reimbursement?.locked) return;
+    if (!enabled && product.advance_reimbursement && !await requestConfirm('取消个人垫付', '保存订单时将移除该行待上传证明的报销。确定取消垫付吗？')) return;
+    const currentIndex = products.findIndex((item) => item.line_id === product.line_id);
+    if (currentIndex >= 0) updateProduct(currentIndex, 'advance', enabled);
+  }
+  function setProductAdvanceScope(index: number, scope: OrderAdvanceScope) {
+    const product = products[index];
+    if (!product?.advance || product.advance_reimbursement?.locked || product.advance_scope === scope) return;
+    const extras = product.extra_costs || [];
+    // 首次选择额外成本时勾选已有费用。用户逐笔调整后，再切回时保留已选项。
+    const extraCosts = scope === 'extras' && !extras.some((extra: any) => extra.included_in_advance)
+      ? extras.map((extra: any) => ({ ...extra, included_in_advance: true }))
+      : extras;
+    products[index] = { ...product, advance_scope: scope, extra_costs: extraCosts };
+    products = [...products];
+    orderFormDirty = true;
+  }
   function addExtraCost(index: number) {
     const product = products[index];
     if (!product) return;
@@ -1742,6 +1805,7 @@ export function createOrderDesk(data: Data) {
   function removeExtraCost(index: number, extraIndex: number) {
     const product = products[index];
     if (!product) return;
+    if (product.advance_reimbursement?.locked && product.advance_scope === 'extras' && product.extra_costs?.[extraIndex]?.included_in_advance) return;
     products[index] = { ...product, extra_costs: (product.extra_costs || []).filter((_: any, i: number) => i !== extraIndex) };
     products = [...products];
     orderFormDirty = true;
@@ -1750,6 +1814,7 @@ export function createOrderDesk(data: Data) {
     const product = products[index];
     const extra = product?.extra_costs?.[extraIndex];
     if (!product || !extra) return;
+    if (key === 'included_in_advance' && product.advance_reimbursement?.locked) return;
     const extraCosts = [...product.extra_costs];
     extraCosts[extraIndex] = { ...extra, [key]: value };
     products[index] = { ...product, extra_costs: extraCosts };
@@ -1761,76 +1826,78 @@ export function createOrderDesk(data: Data) {
     if (!product) return;
     // 手动修改名称意味着不再对应库内条目，取消报价匹配；自动匹配到的成本一并清空，失焦时按新名称重新匹配。
     if (key === "name") {
-      const hadAutoCost = Boolean(product.cost_catalog_id);
-      products[index] = { ...product, catalog_id: undefined, cost_catalog_id: undefined, cost_manual: false, cost_unit: hadAutoCost ? 0 : product.cost_unit, vendor: hadAutoCost ? "" : product.vendor, [key]: value };
+      const hadAutoCost = Boolean(product.cost_catalog_id) && !product.cost_manual;
+      products[index] = { ...product, catalog_id: undefined, cost_catalog_id: hadAutoCost ? undefined : product.cost_catalog_id, cost_unit: hadAutoCost ? 0 : product.cost_unit, vendor: hadAutoCost ? "" : product.vendor, [key]: value };
     } else if (key === "vendor" || key === "cost_unit") {
-      // 手动填写成本后不再被同名成本库覆盖。
-      products[index] = { ...product, cost_manual: true, [key]: value };
+      if (String(value ?? '') === String(product[key] ?? '')) return;
+      // 更换供应商时清空原供应商的库内价格，手填价格仍可继续编辑。
+      const previousCatalogPrice = key === 'vendor' && Boolean(product.cost_catalog_id);
+      products[index] = { ...product, cost_unit: previousCatalogPrice ? '' : product.cost_unit, cost_catalog_id: undefined, cost_manual: true, [key]: value };
     } else {
       products[index] = { ...product, [key]: value };
     }
     products = [...products];
     orderFormDirty = true;
   }
-  // 界面按 02「下单明细」展示成本合计；内部仍以成本单价保存，便于同名成本库匹配。
-  function updateProductCost(index: number, value: unknown) {
-    const product = products[index];
-    if (!product) return;
-    const total = Number(value);
-    const quantity = Number(product.quantity);
-    const costUnit = Number.isFinite(total) && total >= 0 ? (Number.isFinite(quantity) && quantity > 0 ? total / quantity : total) : 0;
-    let formatted = costUnit.toFixed(4);
-    if (formatted.includes(".")) formatted = formatted.replace(/0+$/, "").replace(/\.$/, "");
-    products[index] = { ...product, cost_unit: formatted, cost_manual: true };
-    products = [...products];
-    orderFormDirty = true;
+  const quoteSourcesById = $derived(new Map<string, { owner_name: string; customer_ids?: string[] }>(
+    catalogSources.filter((source: any) => source.kind === "quote").map((source: any) => [source.id, source])
+  ));
+  function quoteCustomerPriority(item: QuoteCatalog) {
+    if (!customerId) return 0;
+    if (!item.source_id) return !item.customer_name ? 0 : item.customer_name === selectedCustomer ? 2 : -1;
+    const source = quoteSourcesById.get(item.source_id);
+    if (source?.customer_ids?.includes(customerId)) return 2;
+    return source?.owner_name === "通用客户报价" && !source.customer_ids?.length ? 0 : -1;
   }
-  function findCatalogItem(name: string) {
+  function quoteOptions(name: string) {
     const keyword = name.trim().toLowerCase();
-    if (!keyword) return undefined;
+    if (!keyword) return [];
     const matches = catalogQuote.filter((item) => {
       const text = item.name.toLowerCase();
-      const customerMatch = !selectedCustomer || !item.customer_name || item.customer_name === selectedCustomer;
+      const customerMatch = quoteCustomerPriority(item) >= 0;
       const projectMatch = !selectedProject || !item.project_name || item.project_name === selectedProject;
-      return item.price_incl_tax > 0 && customerMatch && projectMatch && (text === keyword || text.includes(keyword) || keyword.includes(text));
+      return item.price_incl_tax > 0 && customerMatch && projectMatch && text.includes(keyword);
     });
     return matches.sort((a, b) => {
       const aExact = a.name.toLowerCase() === keyword ? 1 : 0;
       const bExact = b.name.toLowerCase() === keyword ? 1 : 0;
-      const aContext = (a.customer_name === selectedCustomer ? 2 : 0) + (a.project_name === selectedProject ? 1 : 0);
-      const bContext = (b.customer_name === selectedCustomer ? 2 : 0) + (b.project_name === selectedProject ? 1 : 0);
+      const aContext = quoteCustomerPriority(a) + (a.project_name === selectedProject ? 1 : 0);
+      const bContext = quoteCustomerPriority(b) + (b.project_name === selectedProject ? 1 : 0);
       return bExact - aExact || bContext - aContext;
-    })[0];
+    });
   }
   function costVendorOf(item: CostCatalog) {
-    const raw = (item.raw_data ? (() => { try { return JSON.parse(item.raw_data as string); } catch { return {}; } })() : {}) as Record<string, unknown>;
-    return String(raw.vendor || raw.supplier || item.supplier_name || item.source_owner || "成本库");
+    if (item.supplier_name?.trim()) return item.supplier_name.trim();
+    try {
+      const raw = JSON.parse(item.raw_data || '{}');
+      const vendor = String(raw?.vendor || raw?.supplier || '').trim();
+      if (vendor) return vendor;
+    } catch { /* 旧条目没有可用的供应商快照，回退到资料库所属供应商。 */ }
+    return item.source_owner?.trim() || '';
   }
-  function findCostItem(name: string) {
-    const keyword = name.trim().toLowerCase();
-    if (!keyword) return undefined;
-    return catalogCost.find((item) => item.cost_unit > 0 && item.name.trim().toLowerCase() === keyword);
+  function sameCostUnit(productUnit: unknown, costUnit: string) {
+    const normalize = (unit: unknown) => String(unit || '项').trim().normalize('NFKC').toLowerCase();
+    return normalize(productUnit) === normalize(costUnit);
   }
   function applyProductCost(index: number) {
     const product = products[index];
     if (!product || product.cost_manual) return;
-    const item = findCostItem(String(product.name || ""));
-    if (!item) return;
-    products[index] = { ...product, cost_unit: (item.cost_unit / 100).toFixed(2), vendor: costVendorOf(item) || "成本库", cost_catalog_id: item.id };
-    products = [...products];
+    const name = String(product.name || '').trim().toLowerCase();
+    if (!name) return;
+    const matches = catalogSuppliers.filter(({ cost }) => cost.cost_unit > 0 && cost.name.trim().toLowerCase() === name && sameCostUnit(product.unit, cost.unit));
+    if (matches.length === 1) applySupplierOption(index, matches[0], false);
   }
   function applyProductCatalog(index: number, value: string) {
-    const item = catalogQuote.find((entry) => entry.id === value) || findCatalogItem(value);
-    if (!item) { updateProduct(index, "name", value); return; }
+    const item = catalogQuote.find((entry) => entry.id === value);
+    const product = products[index];
+    if (!item || !product) return;
     products[index] = {
-      ...products[index],
+      ...product,
       name: item.name,
       unit: item.unit || "项",
       unit_price: (item.price_incl_tax / 100).toFixed(2),
-      cost_unit: "0.00",
       specification: item.specification || "",
       catalog_id: item.id,
-      cost_manual: false,
     };
     products = [...products];
     orderFormDirty = true;
@@ -1840,9 +1907,10 @@ export function createOrderDesk(data: Data) {
   function matchProductCatalog(index: number) {
     const product = products[index];
     if (!product || !String(product.name || "").trim()) return;
-    if (product.catalog_id) { applyProductCost(index); return; }
-    const item = findCatalogItem(String(product.name));
-    if (item && item.name.trim().toLowerCase() === String(product.name).trim().toLowerCase()) applyProductCatalog(index, item.id);
+    if (product.catalog_id) return;
+    const name = String(product.name).trim().toLowerCase();
+    const matches = quoteOptions(name).filter((item) => item.name.trim().toLowerCase() === name);
+    if (matches.length === 1) applyProductCatalog(index, matches[0].id);
     else applyProductCost(index);
   }
   function startNewOrder() {
@@ -2192,7 +2260,6 @@ export function createOrderDesk(data: Data) {
   Object.defineProperty(desk, "executionCompany", { get: () => executionCompany, set: (value) => { executionCompany = value; } });
   Object.defineProperty(desk, "executionCompanyOptions", { get: () => executionCompanyOptions });
   Object.defineProperty(desk, "executionCompanies", { get: () => executionCompanies });
-  Object.defineProperty(desk, "costPickerIndex", { get: () => costPickerIndex });
   Object.defineProperty(desk, "paymentStatus", { get: () => paymentStatus, set: (value) => { paymentStatus = value; } });
   Object.defineProperty(desk, "status", { get: () => status, set: (value) => { status = value; } });
   Object.defineProperty(desk, "editingOrderId", { get: () => editingOrderId });
@@ -2243,6 +2310,7 @@ export function createOrderDesk(data: Data) {
   Object.defineProperty(desk, "catalogSourceName", { get: () => catalogSourceName, set: (value) => { catalogSourceName = value; } });
   Object.defineProperty(desk, "catalogSourceLibraryName", { get: () => catalogSourceLibraryName, set: (value) => { catalogSourceLibraryName = value; } });
   Object.defineProperty(desk, "catalogSourceFile", { get: () => catalogSourceFile });
+  Object.defineProperty(desk, "catalogSourceFileError", { get: () => catalogSourceFileError });
   Object.defineProperty(desk, "reimbursementRejectOpen", { get: () => reimbursementRejectOpen, set: (value) => { reimbursementRejectOpen = value; } });
   Object.defineProperty(desk, "reimbursementRejectReason", { get: () => reimbursementRejectReason, set: (value) => { reimbursementRejectReason = value; } });
   Object.defineProperty(desk, "reimbursementRejectCount", { get: () => reimbursementRejectIds.length });
@@ -2371,11 +2439,11 @@ export function createOrderDesk(data: Data) {
   desk.deleteOrderAttachment = deleteOrderAttachment;
   desk.canDeleteOrderAttachment = canDeleteOrderAttachment;
   desk.setExecutionCompanies = setExecutionCompanies;
-  desk.toggleCostPicker = toggleCostPicker;
-  desk.costOptions = costOptions;
-  desk.applyCostOption = applyCostOption;
+  desk.supplierOptions = supplierOptions;
+  desk.applySupplierOption = applySupplierOption;
   desk.togglePaymentStatus = togglePaymentStatus;
-  desk.onCatalogSourceFileChange = onCatalogSourceFileChange;
+  desk.setCatalogSourceFile = setCatalogSourceFile;
+  desk.updateQuoteCustomer = updateQuoteCustomer;
   desk.openCatalogSourceForm = openCatalogSourceForm;
   desk.submitCatalogSourceForm = submitCatalogSourceForm;
   desk.beginCatalogReupload = beginCatalogReupload;
@@ -2417,11 +2485,13 @@ export function createOrderDesk(data: Data) {
   desk.startNewOrder = startNewOrder;
   desk.addProduct = addProduct;
   desk.removeProduct = removeProduct;
+  desk.setProductAdvance = setProductAdvance;
+  desk.setProductAdvanceScope = setProductAdvanceScope;
   desk.addExtraCost = addExtraCost;
   desk.removeExtraCost = removeExtraCost;
   desk.updateExtraCost = updateExtraCost;
   desk.updateProduct = updateProduct;
-  desk.updateProductCost = updateProductCost;
+  desk.quoteOptions = quoteOptions;
   desk.applyProductCatalog = applyProductCatalog;
   desk.matchProductCatalog = matchProductCatalog;
   desk.markOrderDirty = markOrderDirty;
