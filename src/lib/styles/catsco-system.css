@@ -17,6 +17,7 @@
   --cc-menu-item-icon-size: 17px;
   --cc-sidebar-width: 220px;
   --cc-sidebar-collapsed: 64px;
+  --cc-mobile-topbar-height: 56px;
   --cc-text: var(--ink);
   --cc-muted: var(--muted);
   --cc-panel: var(--panel);
@@ -199,8 +200,6 @@ tbody tr { transition: background-color 140ms ease; }
 .employee-row-actions { gap: 6px; }
 .employee-row-actions .primary-action { min-height: 32px; padding-inline: 10px; }
 .employee-error, .employee-success { border-radius: 8px; }
-.cost-picker-toggle { border: 0; border-radius: 6px; background: transparent; }
-.cost-picker-toggle:hover { background: var(--cc-hover); }
 .admin-page { background: var(--paper); }
 .admin-header h1 { font-size: 24px; font-weight: 600; letter-spacing: 0; }
 .admin-card { border-radius: 8px; }
@@ -276,7 +275,7 @@ html body :is(button, [tabindex])[data-cc-pointer-focus="true"]:focus-visible { 
   .sidebar-scrim { display: block; position: fixed; inset: 0; z-index: 89; padding: 0; border: 0; background: rgba(16, 24, 40, .52); }
   .desktop-only { display: none; }
   .mobile-only { display: inline-flex; }
-  .mobile-topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; height: 56px; padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--paper); }
+  .mobile-topbar { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: 10px; height: var(--cc-mobile-topbar-height); padding: 0 12px; border-bottom: 1px solid var(--line); background: var(--paper); }
   .mobile-topbar b { font-size: 14px; font-weight: 500; }
   .page-section, .entry-layout { width: 100%; margin: 0; padding: 24px 16px 32px; }
   .section-heading { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }
@@ -424,42 +423,7 @@ html body :is(button, [tabindex])[data-cc-pointer-focus="true"]:focus-visible { 
 .review-page .batch-cancel-action { min-height: 36px; }
 .reimbursement-page .reimbursement-review-table table { width: 100%; min-width: 980px; table-layout: fixed; }
 .reimbursement-page .reimbursement-review-table :is(th, td) { overflow-wrap: anywhere; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(1) { width: 16%; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(2) { width: 16%; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(3) { width: 11%; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(4) { width: 12%; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(5) { width: 9%; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(6) { width: 8%; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(7) { width: 12%; }
-.reimbursement-page .reimbursement-review-table :is(th, td):nth-child(8) { width: 16%; }
-.review-page .reimbursement-review-table table { min-width: 980px; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(1) { width: 36px; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(2) { width: 13%; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(3) { width: 13%; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(4) { width: 11%; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(5) { width: 12%; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(6) { width: 9%; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(7) { width: 7%; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(8) { width: 86px; }
-.review-page .reimbursement-review-table :is(th, td):nth-child(9) { width: 172px; }
-.review-page.selection-mode .reimbursement-review-table :is(th, td):nth-child(2) { width: auto; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(1) { width: auto; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(2) { width: 13%; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(3) { width: 11%; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(4) { width: 12%; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(5) { width: 9%; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(6) { width: 7%; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(7) { width: 86px; }
-.review-page:not(.selection-mode) .reimbursement-review-table :is(th, td):nth-child(8) { width: 172px; }
 .review-page .reimbursement-row-actions { justify-content: flex-start; flex-wrap: nowrap; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(1) { width: auto; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(2) { width: 19%; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(3) { width: 12%; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(4) { width: 15%; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(5) { width: 10%; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(6) { width: 9%; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(7) { width: 100px; }
-.reimbursement-page:not(.review-page) .reimbursement-review-table :is(th, td):nth-child(8) { width: 92px; }
 .reimbursement-page .reimbursement-review-table .primary-action { max-width: 100%; padding-inline: 8px; font-size: 12px; }
 .history-page .reimbursement-review-table table { min-width: 980px; }
 .history-person-summary { margin-bottom: 16px; }

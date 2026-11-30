@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getContext } from "svelte";
-  import { FileSpreadsheet, History, LayoutDashboard, LogIn, PanelLeftClose, PanelLeftOpen, UserCog, WalletCards, X } from "lucide-svelte";
+  import { ClipboardCheck, FileSpreadsheet, History, LayoutDashboard, LogIn, PanelLeftClose, PanelLeftOpen, UserCog, WalletCards, X } from "lucide-svelte";
   const desk = getContext<any>("order-desk");
   let { collapsed = false, mobileOpen = false, toggle, close, resize, resizeBy }: { collapsed?: boolean; mobileOpen?: boolean; toggle: () => void; close: () => void; resize: (event: PointerEvent) => void; resizeBy: (amount: number) => void } = $props();
   const roleLabels: Record<string, string> = { admin: '系统管理员', executor: '执行', designer: '设计', business: '商务', planner: '策划', finance: '财务', owner: '老板', pending: '待开通' };
@@ -16,7 +16,7 @@
   <nav class="side-nav" aria-label="主导航">
     <button class:active={desk.view === "overview" || desk.view === "entry"} aria-label="订单列表" aria-current={desk.view === 'overview' || desk.view === 'entry' ? 'page' : undefined} title={collapsed ? '订单列表' : undefined} onclick={() => navigate("/orders")}><LayoutDashboard size={17} /><span>订单列表</span></button>
     <button class:active={desk.view === "reimbursements"} aria-label="我的报销" aria-current={desk.view === 'reimbursements' ? 'page' : undefined} title={collapsed ? '我的报销' : undefined} onclick={() => navigate("/reimbursements")}><WalletCards size={17} /><span>我的报销</span></button>
-    {#if desk.canReviewReimbursements}<button class:active={desk.view === "review"} aria-label="报销审核" aria-current={desk.view === 'review' ? 'page' : undefined} title={collapsed ? '报销审核' : undefined} onclick={() => navigate("/reimbursements/review")}><WalletCards size={17} /><span>报销审核</span></button>{/if}
+    {#if desk.canReviewReimbursements}<button class:active={desk.view === "review"} aria-label="报销审核" aria-current={desk.view === 'review' ? 'page' : undefined} title={collapsed ? '报销审核' : undefined} onclick={() => navigate("/reimbursements/review")}><ClipboardCheck size={17} /><span>报销审核</span></button>{/if}
     {#if desk.canViewAllReimbursements}<button class:active={desk.view === "history"} aria-label="历史报销" aria-current={desk.view === 'history' ? 'page' : undefined} title={collapsed ? '历史报销' : undefined} onclick={() => navigate("/reimbursements/history")}><History size={17} /><span>历史报销</span></button>{/if}
     {#if desk.canViewCatalog}<button class:active={desk.view === "catalog"} aria-label="报价库与成本库" aria-current={desk.view === 'catalog' ? 'page' : undefined} title={collapsed ? '报价库与成本库' : undefined} onclick={() => navigate("/catalog")}><FileSpreadsheet size={17} /><span>报价库与成本库</span></button>{/if}
     {#if desk.canManageEmployees || desk.canManageExecutionCompanies}<button class:active={desk.view === "employees"} aria-label={desk.canManageEmployees ? '员工与权限管理' : '执行公司管理'} aria-current={desk.view === 'employees' ? 'page' : undefined} title={collapsed ? (desk.canManageEmployees ? '员工与权限管理' : '执行公司管理') : undefined} onclick={() => navigate("/employees")}><UserCog size={17} /><span>{desk.canManageEmployees ? '员工与权限管理' : '执行公司管理'}</span></button>{/if}

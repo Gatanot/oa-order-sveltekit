@@ -181,9 +181,20 @@
   {#if !isReviewer && desk.reimbursementStats.rejected}
     <div class="reimbursement-callout"><b>有 {desk.reimbursementStats.rejected} 条报销需要补充资料</b><span>请查看打回原因并重新上传发票，上传后会重新进入审核队列。</span></div>
   {/if}
-  <div class="table-panel reimbursement-review-table">
+  <div class="table-panel reimbursement-review-table reimbursement-entry-table">
     <div class="table-scroll">
       <table>
+        <colgroup>
+          {#if isReviewer && selectionMode}<col class="reimbursement-selection-column" />{/if}
+          <col class="reimbursement-source-column" />
+          <col class="reimbursement-project-column" />
+          <col class="reimbursement-date-column" />
+          <col />
+          <col class="reimbursement-amount-column" />
+          <col class="reimbursement-attachment-column" />
+          <col class="reimbursement-status-column" />
+          <col class="reimbursement-actions-column" />
+        </colgroup>
         <thead
           ><tr
             >{#if isReviewer && selectionMode}<th><input type="checkbox" aria-label="全选列表报销" checked={allVisibleSelected} indeterminate={someVisibleSelected && !allVisibleSelected} disabled={desk.busy || !selectableRows.length} onchange={toggleVisibleSelection} /></th>{/if}<th>来源订单</th><th>项目垫付</th><th>垫付日期</th><th>垫付物品</th><th
@@ -193,8 +204,8 @@
         ><tbody
           >{#each visibleRows as item}{@const action = isReviewer && item.can_act && item.next_status ? { target: item.next_status, label: item.next_action_label || "审核通过" } : null}<tr
               >{#if isReviewer && selectionMode}<td><input type="checkbox" aria-label={`选择报销 ${item.advance_item || item.item}`} disabled={!action || desk.busy} checked={desk.selectedReimbursementIds.includes(item.id)} onchange={() => desk.toggleReimbursement(item.id)} /></td>{/if}<td>{#if item.order_id}<button class="link-action" type="button" onclick={() => desk.openDetail(desk.orders.find((order: any) => order.id === item.order_id))}><b>{item.code}</b></button>{:else}<b class="muted">内务报销</b>{/if}</td><td
-                ><b>{item.project_name}</b></td
-              ><td>{item.advance_date}</td><td>{item.advance_item || "—"}</td><td
+                ><b class="reimbursement-project-text" title={item.project_name || undefined}>{item.project_name}</b></td
+              ><td>{item.advance_date}</td><td><span class="reimbursement-item-text" title={item.advance_item || undefined}>{item.advance_item || "—"}</span></td><td
                 class="money"><div class="reimbursement-amount-cell"><span>{desk.money(item.advance_amount)}</span>{#if item.content_modified}<span class="reimbursement-modified-badge" title={item.amount_change_note || "报销内容修改过"}>已修改</span>{/if}{#if canRequestAmountChange(item)}<button class="link-action amount-change-action" type="button" disabled={desk.busy} onclick={() => amountItem = item}>申请修改金额</button>{/if}</div></td
               ><td
                 ><div class="reimbursement-attachment-cell">{#if item.attachment_count}<button

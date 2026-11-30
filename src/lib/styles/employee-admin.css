@@ -590,15 +590,12 @@
     max-width: none;
   }
 }
-/* 执行公司只有名称与操作两列，不沿用员工明细的固定列宽。 */
-.employee-page .execution-company-admin .employee-table-wrap table {
-  min-width: 0;
-  table-layout: auto;
+.employee-page .employee-admin + :is(.approver-admin, .execution-company-admin) {
+  margin-block-start: 24px;
 }
 
-/* 报销三级审批：每个部门一行，沿用员工列表的表格、间距和控件语言。 */
-.approver-admin {
-  margin-top: 32px;
+.employee-page .execution-company-admin .employee-table-wrap table {
+  min-width: 0;
 }
 
 .employee-page .approver-admin .employee-table-wrap table {
@@ -612,12 +609,13 @@
 
 .employee-page .approver-admin .employee-table-wrap :is(th, td):nth-child(2),
 .employee-page .approver-admin .employee-table-wrap :is(th, td):nth-child(3),
-.employee-page .approver-admin .employee-table-wrap :is(th, td):nth-child(4) {
-  width: 25%;
+.employee-page .approver-admin .employee-table-wrap :is(th, td):nth-child(4),
+.employee-page .execution-company-admin .employee-table-wrap :is(th, td):first-child {
+  width: auto;
 }
 
-.employee-page .approver-admin .employee-table-wrap :is(th, td):nth-child(5) {
-  width: 11%;
+.employee-page :is(.approver-admin, .execution-company-admin) .employee-table-wrap :is(th, td):last-child:not([colspan]) {
+  width: 128px;
 }
 
 .approver-table-wrap td {

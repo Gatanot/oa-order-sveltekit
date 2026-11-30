@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -127,6 +128,7 @@ async function withMigratedFixture(name, legacyVersion, prepare, assertions) {
   await source.backup(path);
   source.close();
   const legacy = new Database(path);
+  legacy.exec('DROP TABLE catalog_quote_customers; DROP TABLE catalog_quote_workbooks;');
   prepare(legacy);
   // fixture 复制自当前（v33）库；模拟 v29 之前的结构时，把已合并的订单来源拆回旧的两列。
   if (Number(legacyVersion) < 29) {
@@ -141,7 +143,13 @@ async function withMigratedFixture(name, legacyVersion, prepare, assertions) {
   }
   legacy.prepare("UPDATE schema_meta SET value = ? WHERE key = 'order_app_version'").run(legacyVersion);
   legacy.close();
-  const fixturePort = port + 501 + fixturePortOffset++;
+  const fixturePort = await new Promise((resolve, reject) => {
+    const socket = createServer().once('error', reject);
+    socket.listen(0, '127.0.0.1', () => {
+      const { port } = socket.address();
+      socket.close((error) => error ? reject(error) : resolve(port));
+    });
+  });
   const fixtureOrigin = `http://127.0.0.1:${fixturePort}`;
   let fixtureLogs = '';
   const fixtureServer = spawn(process.execPath, ['build'], { env: { ...process.env, DATABASE_PATH: path, NODE_ENV: 'test', OA_TEST_AUTH_BYPASS: '1', PORT: String(fixturePort), ORIGIN: fixtureOrigin }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -152,6 +160,9 @@ async function withMigratedFixture(name, legacyVersion, prepare, assertions) {
     const migrated = new Database(path, { readonly: true });
     try {
       assertions(migrated);
+    } catch (reason) {
+      if (fixtureLogs) console.error(fixtureLogs);
+      throw reason;
     } finally {
       migrated.close();
     }
@@ -474,12 +485,21 @@ try {
   assert.equal(result.response.status, 200, JSON.stringify(result.data));
   assert.equal(result.data.data.status, '已完成', '录入人（执行）可将订单标记为已完成');
 
-  result = await request(`/api/orders/${orderId}`, { method: 'PATCH', json: { project_id: projectId, order_date: '2026-09-16', delivery_date: '2026-09-21', designer: '设计师乙', created_by: '填写人乙', payment_status: '已结款', status: '已完成', note: '整单备注', products: [{ name: '测试产品', unit: '项', quantity: 1, unit_price: '20.00', remark: '行备注乙' }, { name: '测试产品二', unit: '项', quantity: 1, unit_price: '5.00' }], costs: [], advances: [] } });
+  const updateWithoutAdvance = { project_id: projectId, order_date: '2026-09-16', delivery_date: '2026-09-21', designer: '设计师乙', created_by: '填写人乙', payment_status: '已结款', status: '已完成', note: '整单备注', products: [{ name: '测试产品', unit: '项', quantity: 1, unit_price: '20.00', remark: '行备注乙' }, { name: '测试产品二', unit: '项', quantity: 1, unit_price: '5.00' }], costs: [], advances: [] };
+  result = await request(`/api/orders/${orderId}`, { method: 'PATCH', json: updateWithoutAdvance });
+  assert.equal(result.response.status, 400, '订单编辑不能移除已提交审核的个人垫付');
+  result = await request(`/api/orders/${orderId}`);
+  assert.equal(result.data.data.products.length, 1, '取消个人垫付失败时应回滚订单更新');
+  assert.equal(result.data.data.products[0].advance_reimbursement.locked, true);
+  assert.equal(result.data.data.advances[0].attachment_count, 2, '已提交报销的证明文件应保留');
+  result = await request(`/api/reimbursements/${advanceId}`, { method: 'DELETE' });
+  assert.equal(result.response.status, 200, '测试报销应通过独立报销入口清理');
+  result = await request(`/api/orders/${orderId}`, { method: 'PATCH', json: updateWithoutAdvance });
   assert.equal(result.response.status, 200, JSON.stringify(result.data));
   assert.equal(result.data.data.created_by, 'catsco');
   assert.equal(result.data.data.products[0].remark, '行备注乙', '编辑订单应保留行备注');
   assert.equal(result.data.data.products[1].remark, '', '未填行备注的订单项应为空字符串');
-  assert.equal((result.data.data.advances || []).length, 0, '取消个人垫付后应清理尚未审核的自动报销');
+  assert.equal((result.data.data.advances || []).length, 0, '清理该报销后仍可编辑订单');
 
   result = await request(`/api/orders/export?ids=${encodeURIComponent(orderId)}&mode=detail&columns=code,product_name,product_remark,quote_amount&expand=false&total=true&actor=财务甲`);
   assert.equal(result.response.status, 200);
@@ -626,30 +646,87 @@ try {
 
   // v36：订单行额外成本不要求匹配资料库，但必须计入订单总成本，并在编辑回显时仍挂在原产品行。
   result = await request('/api/orders', { method: 'POST', json: {
+    project_id: projectId,
+    products: [{ name: '完整产品', quantity: 1, unit_price: 10 }, { name: '', quantity: 1, unit_price: 0, extra_costs: [{ amount: '12.50' }] }]
+  } });
+  assert.equal(result.response.status, 400, '有额外成本的半填行必须补充产品名称');
+  result = await request('/api/orders', { method: 'POST', json: {
     project_id: projectId, order_date: '2026-09-16', idempotency_key: 'smoke-extra-cost-1',
-    products: [{ name: '额外成本测试产品', unit: '项', quantity: 1, unit_price: '10.00', cost_unit: '2.00', extra_costs: [{ name: '加急费', vendor: '临时供应商', unit: '项', quantity: 1, unit_price: '3.50' }] }],
-    costs: [{ name: '额外成本测试产品', vendor: '成本库厂商', unit: '项', quantity: 1, unit_price: '2.00' }]
+    products: [
+      { name: '额外成本测试产品', unit: '项', quantity: 1, unit_price: '8.00' },
+      { name: '额外成本测试产品', line_id: 'test-row-two', unit: '项', quantity: 1, unit_price: '10.00', cost_unit: '2.00', advance: true, extra_costs: [{ name: '加急费', vendor: '临时供应商', unit: '项', quantity: 1, unit_price: '3.50' }] }
+    ],
+    costs: [{ name: '额外成本测试产品', product_line_id: 'test-row-two', vendor: '成本库厂商', unit: '项', quantity: 1, unit_price: '2.00' }]
   } });
   assert.equal(result.response.status, 201, JSON.stringify(result.data));
   const extraCostOrderId = result.data.data.id;
-  const extraCostLineId = result.data.data.products[0].line_id;
+  const [otherProduct, costProduct] = result.data.data.products;
+  const extraCostLineId = costProduct.line_id;
+  assert.equal(result.data.data.costs[0].product_line_id, extraCostLineId, '同名产品的主成本应关联指定产品行');
+  assert.equal(costProduct.advance_reimbursement.amount, 5.5, '预计报销应包含额外成本');
+  assert.equal(costProduct.advance_reimbursement.locked, false, '尚未上传证明的垫付可以随订单编辑取消');
   assert.equal(result.data.data.cost_amount, 550, '额外成本应计入订单总成本');
-  assert.equal(result.data.data.products[0].extra_costs[0].vendor, '临时供应商', '额外成本应返回供应商快照');
-  assert.equal(result.data.data.products[0].extra_costs[0].amount, 3.5, '额外成本应按行合计金额返回');
+  assert.equal(costProduct.extra_costs[0].vendor, '临时供应商', '额外成本应返回供应商快照');
+  assert.equal(costProduct.extra_costs[0].amount, 3.5, '额外成本应按行合计金额返回');
   result = await request(`/api/orders/${extraCostOrderId}`, { method: 'PATCH', json: {
     project_id: projectId, order_date: '2026-09-16',
-    products: [{ name: '额外成本测试产品', unit: '项', quantity: 1, unit_price: '10.00', cost_unit: '2.00', line_id: extraCostLineId, extra_costs: [{ name: '加急费', vendor: '临时供应商二', amount: '4.25' }] }],
-    costs: [{ name: '额外成本测试产品', vendor: '成本库厂商', unit: '项', quantity: 1, unit_price: '2.00' }]
+    products: [otherProduct, { ...costProduct, cost_unit: '2.00', advance: false, extra_costs: [{ name: '加急费', vendor: '临时供应商二', amount: '4.25' }] }],
+    costs: [{ name: '额外成本测试产品', product_line_id: extraCostLineId, vendor: '成本库厂商', unit: '项', quantity: 1, unit_price: '2.00' }]
   } });
   assert.equal(result.response.status, 200, JSON.stringify(result.data));
   assert.equal(result.data.data.cost_amount, 625, '编辑后额外成本金额应同步到订单总成本');
-  assert.equal(result.data.data.products[0].extra_costs[0].vendor, '临时供应商二');
+  assert.equal(result.data.data.products[1].extra_costs[0].vendor, '临时供应商二');
+  assert.equal(result.data.data.costs[0].product_line_id, extraCostLineId, '编辑后主成本应保持原行关联');
+  assert.equal(result.data.data.advances.length, 0, '尚未上传证明的报销可在取消垫付后移除');
   assert.equal(readDb((db) => db.prepare("SELECT COUNT(*) FROM order_costs WHERE order_id=? AND parent_line_id=?").pluck().get(extraCostOrderId, extraCostLineId)), 1, '额外成本应按所属产品行归一化保存');
   result = await request(`/api/orders/${extraCostOrderId}`, { method: 'DELETE' });
   assert.equal(result.response.status, 200, '额外成本测试订单应可清理');
 
+  const partialAdvanceProduct = {
+    name: '仅垫付额外成本测试', line_id: 'partial-advance', unit: '项', quantity: 2,
+    unit_price: '150.00', cost_unit: '100.00', advance: true, advance_scope: 'extras',
+    extra_costs: [{ name: '加急费', amount: '3.50', included_in_advance: true }, { name: '配送费', amount: '6.50', included_in_advance: false }]
+  };
+  const partialAdvanceCost = { name: partialAdvanceProduct.name, product_line_id: partialAdvanceProduct.line_id, unit: '项', quantity: 2, unit_price: '100.00' };
+  result = await request('/api/orders', { method: 'POST', json: { project_id: projectId, products: [partialAdvanceProduct], costs: [partialAdvanceCost] } });
+  assert.equal(result.response.status, 201, JSON.stringify(result.data));
+  const partialAdvanceOrder = result.data.data;
+  const partialPath = `/api/orders/${partialAdvanceOrder.id}`;
+  const savedPartial = partialAdvanceOrder.products[0];
+  const partialReimbursement = partialAdvanceOrder.advances[0];
+  assert.equal(savedPartial.advance_scope, 'extras');
+  assert.deepEqual(savedPartial.extra_costs.map((extra) => extra.included_in_advance), [true, false]);
+  assert.equal(partialAdvanceOrder.cost_amount, 21000, '未勾选的费用仍计入订单总成本');
+  assert.equal(partialReimbursement.amount, 3.5, '报销只计入勾选的额外成本');
+  assert.match(partialReimbursement.note, /额外成本：加急费/);
+  const patchPartial = (fields = {}, costs = [{ ...partialAdvanceCost, product_line_id: savedPartial.line_id }]) => request(partialPath, {
+    method: 'PATCH', json: { project_id: projectId, products: [{ ...savedPartial, ...fields }], costs }
+  });
+  result = await patchPartial({ extra_costs: savedPartial.extra_costs.map((extra) => ({ ...extra, included_in_advance: false })) });
+  assert.equal(result.response.status, 400, '额外成本垫付必须勾选至少一笔有金额的费用');
+  const changedSelection = savedPartial.extra_costs.map((extra, index) => ({ ...extra, included_in_advance: index === 1 }));
+  result = await patchPartial({ extra_costs: changedSelection });
+  assert.equal(result.response.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.data.advances[0].id, partialReimbursement.id);
+  assert.equal(result.data.data.advances[0].amount, 6.5, '待上传证明的报销保留原记录并按新勾选金额计算');
+  const partialProof = new FormData();
+  partialProof.append('kind', 'proof');
+  partialProof.append('file', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' }), 'partial-proof.png');
+  result = await request(`/api/reimbursements/${partialReimbursement.id}/attachments`, { method: 'POST', body: partialProof });
+  assert.equal(result.response.status, 201, JSON.stringify(result.data));
+  result = await patchPartial({ advance_scope: 'line', extra_costs: changedSelection });
+  assert.equal(result.response.status, 400, '上传证明后不能切换垫付范围');
+  result = await patchPartial();
+  assert.equal(result.response.status, 400, '上传证明后不能替换已勾选的费用');
+  result = await patchPartial({ cost_unit: '120.00', extra_costs: changedSelection }, [{ ...partialAdvanceCost, product_line_id: savedPartial.line_id, unit_price: '120.00' }]);
+  assert.equal(result.response.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.data.cost_amount, 25000, '锁定范围后仍可更新主成本');
+  assert.equal(result.data.data.advances[0].amount, 6.5, '主成本变化不影响只垫付额外成本的报销');
+  result = await request(partialPath, { method: 'DELETE' });
+  assert.equal(result.response.status, 200, '部分垫付测试订单应可清理');
+
   const db = new Database(databasePath, { readonly: true });
-  assert.equal(db.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '36');
+  assert.equal(db.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '39');
   assert.ok(db.prepare("SELECT COUNT(*) FROM pragma_table_info('catalog_sources') WHERE name='library_name'").pluck().get(), 'v30 应为资料库补充名称字段');
   assert.equal(db.prepare("PRAGMA index_list('catalog_sources')").all().filter((index) => index.unique && index.origin !== 'pk').length, 0, 'v30 应移除客户/厂商唯一限制，允许同一客户多个报价库');
   assert.equal(db.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('catalog_quote_items','catalog_cost_items')").pluck().get(), 2, 'v27 应创建报价库/成本库分表');
@@ -691,7 +768,7 @@ try {
     legacy.prepare("UPDATE orders_simple SET status='待确认'").run();
     legacy.pragma('ignore_check_constraints = OFF');
   }, (migrated) => {
-    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '36');
+    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '39');
     assert.ok(migrated.prepare("SELECT COUNT(*) FROM pragma_table_info('audit_logs') WHERE name='actor_uid'").pluck().get(), 'v23 数据库迁移后应补齐审计 actor_uid');
     assert.equal(migrated.prepare('SELECT COUNT(*) FROM orders_simple').pluck().get(), 1, 'v23 数据库重启后应保留订单');
     assert.equal(migrated.prepare('SELECT order_source FROM orders_simple LIMIT 1').pluck().get(), '旧部门-旧联系人', 'v29 迁移应按部门-联系人合并订单来源');
@@ -713,7 +790,7 @@ try {
     `);
     legacy.pragma('foreign_keys = ON');
   }, (migrated) => {
-    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '36');
+    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '39');
     assert.equal(migrated.prepare("SELECT COUNT(*) FROM pragma_table_info('catalog_quote_items') WHERE name IN ('price_excl_tax','tax_rate')").pluck().get(), 0, 'v28 应移除报价税务列');
     assert.equal(migrated.prepare("SELECT COUNT(*) FROM pragma_table_info('catalog_cost_items') WHERE name IN ('cost_unit_excl_tax','tax_rate')").pluck().get(), 0, 'v28 应移除成本税务列');
     assert.equal(migrated.prepare('SELECT COUNT(*) FROM order_products').pluck().get(), 1, '迁移不应丢失订单项');
@@ -737,7 +814,7 @@ try {
       ALTER TABLE audit_logs ADD COLUMN actor_user_id TEXT;
     `);
   }, (migrated) => {
-    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '36');
+    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '39');
     assert.ok(migrated.prepare("SELECT COUNT(*) FROM pragma_table_info('orders_simple') WHERE name='idempotency_key'").pluck().get(), 'v18 数据库应补齐幂等字段');
     assert.equal(migrated.prepare("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('users','sessions')").pluck().get(), 0, '迁移后不应保留登录表');
     for (const [table, column] of [['orders_simple', 'created_by_user_id'], ['reimbursements_simple', 'employee_user_id'], ['reimbursements_simple', 'voucher_archived_by_user_id'], ['order_attachments', 'uploaded_by_user_id'], ['reimbursement_attachments', 'uploaded_by_user_id'], ['catalog_sources', 'maintained_by_user_id'], ['audit_logs', 'actor_user_id']]) {
@@ -751,7 +828,7 @@ try {
     restoreLegacyCatalog(legacy);
     legacy.exec('ALTER TABLE orders_simple DROP COLUMN planner; ALTER TABLE orders_simple DROP COLUMN execution_company;');
   }, (migrated) => {
-    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '36');
+    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '39');
     assert.ok(migrated.prepare("SELECT COUNT(*) FROM pragma_table_info('orders_simple') WHERE name='planner'").pluck().get(), 'v20 数据库应补齐策划人字段');
     assert.ok(migrated.prepare("SELECT COUNT(*) FROM pragma_table_info('orders_simple') WHERE name='execution_company'").pluck().get(), 'v20 数据库应补齐执行公司字段');
     assert.equal(migrated.prepare('SELECT COUNT(*) FROM orders_simple').pluck().get(), 1, 'v20 迁移不应丢失订单');
@@ -762,9 +839,24 @@ try {
     restoreLegacyCatalog(legacy);
     legacy.exec('ALTER TABLE orders_simple DROP COLUMN execution_company;');
   }, (migrated) => {
-    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '36');
+    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '39');
     assert.ok(migrated.prepare("SELECT COUNT(*) FROM pragma_table_info('orders_simple') WHERE name='execution_company'").pluck().get(), 'v21 数据库应补齐执行公司字段');
     assert.equal(migrated.prepare('SELECT COUNT(*) FROM orders_simple').pluck().get(), 1, 'v21 迁移不应丢失订单');
+    assert.deepEqual(migrated.prepare('PRAGMA foreign_key_check').all(), []);
+  });
+
+  await withMigratedFixture('oa-v38.db', '38', (legacy) => {
+    const customer = legacy.prepare('SELECT name FROM customer_profiles ORDER BY id LIMIT 1').get();
+    legacy.prepare(`INSERT INTO catalog_sources(id,kind,owner_name,library_name,created_at,updated_at)
+      VALUES('legacy-quote','quote',?,'旧报价表','2026-01-01','2026-01-01')`).run(customer.name);
+    legacy.prepare(`INSERT INTO catalog_quote_items(id,source_id,name,customer_name,created_at)
+      VALUES('legacy-quote-item','legacy-quote','旧报价条目',?,'2026-01-01')`).run(customer.name);
+  }, (migrated) => {
+    assert.equal(migrated.prepare("SELECT value FROM schema_meta WHERE key='order_app_version'").pluck().get(), '39');
+    assert.equal(migrated.prepare(`SELECT COUNT(*) FROM catalog_quote_customers qc
+      JOIN catalog_sources s ON s.id=qc.source_id JOIN customer_profiles c ON c.id=qc.customer_id
+      WHERE s.id='legacy-quote' AND c.name=s.owner_name`).pluck().get(), 1, '原报价库归属应迁移为客户关联');
+    assert.equal(migrated.prepare("SELECT name FROM catalog_quote_items WHERE id='legacy-quote-item'").pluck().get(), '旧报价条目');
     assert.deepEqual(migrated.prepare('PRAGMA foreign_key_check').all(), []);
   });
 

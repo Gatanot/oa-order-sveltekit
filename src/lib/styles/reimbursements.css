@@ -353,6 +353,32 @@
   gap: 3px;
 }
 
+.reimbursement-entry-table .reimbursement-selection-column { width: 36px; }
+.reimbursement-entry-table .reimbursement-source-column { width: 152px; }
+.reimbursement-entry-table .reimbursement-project-column { width: 13%; }
+.reimbursement-entry-table .reimbursement-date-column { width: 104px; }
+.reimbursement-entry-table .reimbursement-amount-column { width: 112px; }
+.reimbursement-entry-table .reimbursement-attachment-column { width: 96px; }
+.reimbursement-entry-table .reimbursement-status-column { width: 90px; }
+.reimbursement-entry-table .reimbursement-actions-column { width: 92px; }
+.review-page .reimbursement-entry-table .reimbursement-actions-column { width: 156px; }
+
+.reimbursement-item-text,
+.reimbursement-project-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.reimbursement-detail .voucher-grid b {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .reimbursement-modified-badge {
   display: inline-flex;
   padding: 1px 6px;
