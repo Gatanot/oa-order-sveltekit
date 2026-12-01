@@ -101,9 +101,27 @@ function ensureCostTokenIndex<T extends CostSearchItem>(index: CostSearchIndex<T
   return byToken;
 }
 
+function canonicalUnitPart(part: string): string {
+  const value = part.trim();
+  if (["㎡", "m2", "m^2", "平方米", "平米", "平方", "面积", "sqm", "squaremeter"].includes(value)) return "㎡";
+  if (["m", "米"].includes(value)) return "米";
+  if (["cm", "厘米"].includes(value)) return "厘米";
+  if (["mm", "毫米"].includes(value)) return "毫米";
+  return value;
+}
+
+// 成本库表头常见“元/㎡”“元/平方米”，产品行则是“平方米”；统一成可比较的计量单位。
+export function normalizeCostUnit(unit: unknown): string {
+  let value = String(unit || "项").normalize("NFKC").trim().toLowerCase().replace(/\s+/g, "");
+  value = value.replace(/[／]/g, "/");
+  value = value.replace(/^(?:元|￥|¥|rmb|人民币)\/?/, "");
+  if (!value) return "项";
+  const parts = value.split("/");
+  return parts.map(canonicalUnitPart).join("/");
+}
+
 export function sameCostUnit(productUnit: unknown, costUnit: unknown): boolean {
-  const normalize = (unit: unknown) => String(unit || "项").trim().normalize("NFKC").toLowerCase();
-  return normalize(productUnit) === normalize(costUnit);
+  return normalizeCostUnit(productUnit) === normalizeCostUnit(costUnit);
 }
 
 export function buildCostSearchIndex<T extends CostSearchItem>(
