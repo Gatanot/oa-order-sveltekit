@@ -4,6 +4,7 @@ import type * as XLSXType from "xlsx";
 import type { PublicArtifactVisitor } from "$lib/artifact-visitor";
 import { api, appPath, currentAppPath } from "$lib/api";
 import { hasProductDetails, orderAdvanceAmount, orderLineAmount, pairOrderCosts, type OrderAdvanceScope } from "$lib/order-lines";
+import { buildCostSearchIndex, exactCostMatches, searchCostOptions } from "$lib/cost-search";
 import { hasAnyRole, orderCreateRoles, orderDeleteRoles, orderExportRoles, orderManageRoles, orderViewAllRoles, reimbursementActionRoles, reimbursementViewAllRoles, catalogViewRoles, catalogManageRoles, employeeManageRoles, executionCompanyManageRoles } from "$lib/permissions";
 
 const apiFetch = (input: RequestInfo | URL, init?: RequestInit) => {
@@ -134,7 +135,7 @@ export function createOrderDesk(data: Data) {
   let projects = $state(data.projects);
   let catalogQuote = $state<QuoteCatalog[]>(data.catalog?.quote || []);
   let catalogCost = $state<CostCatalog[]>(data.catalog?.cost || []);
-  const catalogSuppliers = $derived(catalogCost.map((cost) => ({ cost, vendor: costVendorOf(cost) })).filter(({ vendor }) => vendor));
+  const costSearchIndex = $derived(buildCostSearchIndex(catalogCost, costVendorOf));
   let employees = $state(data.employees);
   let catalogSources = $state(data.catalogSources || []);
   // 报价库有近万条记录，不再随首屏下发：进到需要它的页面（报价库、订单录入）才拉取。
@@ -1494,24 +1495,7 @@ export function createOrderDesk(data: Data) {
   }
   function supplierOptions(index: number, query: string): SupplierOption[] {
     const product = products[index];
-    const productName = String(product?.name || '').trim().toLowerCase();
-    const keyword = query.trim().toLowerCase();
-    const limit = 8;
-    if (!productName && !keyword) return [];
-    const suppliers = catalogSuppliers.filter(({ vendor }) => vendor.toLowerCase().includes(keyword));
-    const options: SupplierOption[] = suppliers.filter(({ cost }) =>
-      productName && cost.name.toLowerCase().includes(productName) && cost.cost_unit > 0 && sameCostUnit(product.unit, cost.unit)
-    ).sort((a, b) => Number(b.cost.name.trim().toLowerCase() === productName) - Number(a.cost.name.trim().toLowerCase() === productName)).slice(0, limit);
-    if (!keyword) return options;
-    const seen = new Set(options.map(({ vendor }) => vendor.toLowerCase()));
-    for (const { vendor } of suppliers) {
-      if (options.length >= limit) break;
-      const key = vendor.toLowerCase();
-      if (seen.has(key)) continue;
-      options.push({ vendor });
-      seen.add(key);
-    }
-    return options;
+    return searchCostOptions(costSearchIndex, product?.name || "", query, product?.unit, 8);
   }
   function openVendorPicker(index: number) {
     vendorPickerIndex = index;
@@ -1522,17 +1506,7 @@ export function createOrderDesk(data: Data) {
   // 同名产品可能对应多个供应商/成本：去重后用于判断是否需要让用户选择。
   function costMatches(index: number): SupplierOption[] {
     const product = products[index];
-    const productName = String(product?.name || '').trim().toLowerCase();
-    if (!productName) return [];
-    const seen = new Set<string>();
-    return catalogSuppliers
-      .filter(({ cost }) => cost.cost_unit > 0 && cost.name.trim().toLowerCase() === productName && sameCostUnit(product.unit, cost.unit))
-      .filter(({ vendor, cost }) => {
-        const key = `${vendor}|${cost.cost_unit}|${cost.unit || ''}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
+    return exactCostMatches(costSearchIndex, product?.name || "", product?.unit);
   }
   function applySupplierOption(index: number, option: SupplierOption, manual = true) {
     const product = products[index];
@@ -1901,10 +1875,6 @@ export function createOrderDesk(data: Data) {
       if (vendor) return vendor;
     } catch { /* 旧条目没有可用的供应商快照，回退到资料库所属供应商。 */ }
     return item.source_owner?.trim() || '';
-  }
-  function sameCostUnit(productUnit: unknown, costUnit: string) {
-    const normalize = (unit: unknown) => String(unit || '项').trim().normalize('NFKC').toLowerCase();
-    return normalize(productUnit) === normalize(costUnit);
   }
   function applyProductCost(index: number) {
     const product = products[index];
