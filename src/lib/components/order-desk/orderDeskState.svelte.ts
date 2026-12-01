@@ -1152,7 +1152,7 @@ export function createOrderDesk(data: Data) {
         const response = await apiFetch(`/api/reimbursements/${encodeURIComponent(item.id)}/attachments`, { method: "POST", body: form });
         if (!response.ok) throw new Error((await response.json()).message || "发票上传失败");
         await refresh();
-        notify("发票已重新上传，等待一级审核");
+        notify("发票已重新上传，等待审核");
       } catch (e) { notify(e instanceof Error ? e.message : "发票上传失败", true); }
       finally { busy = false; }
     };

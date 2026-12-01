@@ -116,7 +116,7 @@
   font-size: 11px;
 }
 
-/* 待上传证明：员工补传付款截图与发票 */
+/* 待上传证明：员工补传付款截图（发票选填） */
 .workbench-statistics .summary-row.reimbursement-summary.summary-row-five {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }

@@ -804,7 +804,7 @@ export function getOrderDb() {
       const v33Violations = instance.pragma('foreign_key_check') as Array<Record<string, unknown>>;
       if (v33Violations.length) throw new Error(`v33 迁移后存在 ${v33Violations.length} 条外键异常`);
     }
-    // v34：个人垫付先生成“待上传证明”，员工补传付款截图和发票后再进入三级审核。
+    // v34：个人垫付先生成“待上传证明”，员工补传付款截图后进入三级审核；发票为选填。
     // SQLite 不能直接修改 CHECK 约束，按旧版迁移方式重建报销表；关闭 legacy_alter_table
     // 会让附件/审批表的 REFERENCES 跟着旧表名改写，因此这里临时开启 legacy 模式。
     if (appVersion < 34) {
@@ -1661,7 +1661,7 @@ function advanceItemName(item: Record<string, unknown>): string {
 
 /**
  * 个人垫付：保存订单时按行同步报销记录。
- * 新记录先进入“待上传证明”，员工补传付款截图和发票后才会进入三级审核。
+ * 新记录先进入“待上传证明”，员工补传付款截图后才会进入三级审核；发票为选填。
  * 只有还未上传证明的报销可以随订单行一起移除。
  */
 function syncOrderAdvanceReimbursements(
@@ -1752,7 +1752,7 @@ function hydrateOrders(rows: Array<Record<string, unknown>>): Array<Record<strin
       FROM order_costs WHERE order_id IN (${marks}) ORDER BY order_id,position`).all(...part) as Array<Record<string, unknown>>) {
       push(costsByOrder, item.order_id, item);
     }
-    for (const item of db.prepare(`SELECT r.order_id,r.id,r.employee,r.item,r.amount / 100.0 AS amount,r.advance_date AS date,r.invoice,r.note,r.status,r.source_line_id,r.amount_adjusted,
+    for (const item of db.prepare(`SELECT r.order_id,r.id,r.employee,r.employee_uid,r.department,r.item,r.amount / 100.0 AS amount,r.advance_date AS date,r.invoice,r.note,r.status,r.source_line_id,r.amount_adjusted,
       (SELECT ra.id FROM reimbursement_attachments ra WHERE ra.reimbursement_id=r.id ORDER BY ra.created_at DESC LIMIT 1) AS attachment_id,
       (SELECT COUNT(*) FROM reimbursement_attachments ra WHERE ra.reimbursement_id=r.id) AS attachment_count
       FROM reimbursements_simple r WHERE r.order_id IN (${marks}) ORDER BY r.order_id,r.advance_date,r.id`).all(...part) as Array<Record<string, unknown>>) {
@@ -1771,6 +1771,7 @@ function hydrateOrders(rows: Array<Record<string, unknown>>): Array<Record<strin
     const rows = db.prepare(`SELECT catsco_uid,display_name FROM employees WHERE catsco_uid IN (${part.map(() => '?').join(',')})`).all(...part.map(Number)) as Array<{ catsco_uid: number; display_name: string }>;
     for (const employee of rows) employeeNames.set(employee.catsco_uid, employee.display_name);
   }
+  const approvalBuckets = advancesByOrder.size ? departmentApproverBuckets() : null;
   // 订单里保存的是姓名快照，展示时优先按 UID 读取员工档案的最新姓名，
   // 这样员工改名后历史订单（以及旧数据中的用户名）都会显示为当前设置的员工姓名。
   const displayName = (uid: unknown, fallback: unknown) => {
@@ -1814,7 +1815,15 @@ function hydrateOrders(rows: Array<Record<string, unknown>>): Array<Record<strin
     const advanceRows = advancesByOrder.get(orderId) || [];
     const advanceByLine = new Map(advanceRows.filter((item) => item.source_line_id).map((item) => [text(item.source_line_id), item]));
     const primaryCostByLine = new Map(costs.filter((cost) => cost.product_line_id).map((cost) => [text(cost.product_line_id), cost]));
-    const advances = advanceRows.map(({ order_id, amount_adjusted, ...item }) => ({ ...item, status: reimbursementStatusLabel(item.status) }));
+    const advances = advanceRows.map(({ order_id, amount_adjusted, ...item }) => {
+      const approval = approvalBuckets ? approversForRow(item as any, approvalBuckets) : { approvers: [], usingDefault: false };
+      return {
+        ...item,
+        status: reimbursementStatusLabel(item.status),
+        current_approvers: approval.approvers.map((approver) => ({ uid: approver.employee_uid, name: approver.display_name, role: approver.role })),
+        using_default_approvers: approval.usingDefault
+      };
+    });
     const hydratedProducts = products.map((item) => {
       const primary = primaryCostByLine.get(text(item.line_id));
       if (primary && Number(primary.quantity) > 0) item.cost_unit = Number(primary.subtotal) / Number(primary.quantity);
@@ -2840,7 +2849,7 @@ export function requestReimbursementAmountChange(
   return { ...updated, order_id: updated.order_id || '', reimbursement_status: reimbursementStatusLabel(updated.status) };
 }
 
-/** 员工上传付款截图与发票后提交，报销从“待上传证明”进入一级审核。 */
+/** 员工上传付款截图后提交，发票可选；报销从“待上传证明”进入一级审核。 */
 export function submitReimbursementProof(id: string, actor: { name?: string; uid?: number | null } = {}) {
   const db = getOrderDb();
   const reimbursement = db.prepare('SELECT * FROM reimbursements_simple WHERE id=?').get(id) as Record<string, any> | undefined;
@@ -2848,12 +2857,11 @@ export function submitReimbursementProof(id: string, actor: { name?: string; uid
   if (reimbursement.status !== 'pending_proof') throw new Error('当前报销无需上传证明');
   const attachments = db.prepare('SELECT attachment_kind FROM reimbursement_attachments WHERE reimbursement_id=?').all(id) as Array<{ attachment_kind: string }>;
   const hasProof = attachments.some((file) => file.attachment_kind === 'proof');
-  const hasInvoice = attachments.some((file) => file.attachment_kind === 'invoice');
-  if (!hasProof || !hasInvoice) throw new Error('请先上传付款截图和发票');
+  if (!hasProof) throw new Error('请先上传付款截图');
   const changedAt = now();
   db.transaction(() => {
     db.prepare("UPDATE reimbursements_simple SET status='pending_review', reject_reason='' WHERE id=?").run(id);
-    recordReimbursementApproval(db, id, 0, 'submitted', actor.name || reimbursement.employee, actor.uid ?? null, '付款截图与发票已上传');
+    recordReimbursementApproval(db, id, 0, 'submitted', actor.name || reimbursement.employee, actor.uid ?? null, '付款截图已上传');
     recordAudit(db, { actorName: actor.name || reimbursement.employee, actorUid: actor.uid ?? null, action: 'status_change', entityType: 'reimbursement', entityId: id, fromValue: reimbursement.status, toValue: 'pending_review', detail: { proof_submitted_at: changedAt } });
   })();
   const updated = db.prepare('SELECT * FROM reimbursements_simple WHERE id=?').get(id) as Record<string, any>;

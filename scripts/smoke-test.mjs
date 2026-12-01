@@ -383,15 +383,14 @@ try {
   assert.equal(result.response.status, 201, JSON.stringify(result.data));
   assert.equal(result.data.data.attachment_kind, 'proof', '付款截图应单独标记为 proof 附件');
   result = await request(`/api/reimbursements/${advanceId}/submit-proof`, { method: 'POST', json: {} });
-  assert.equal(result.response.status, 400, '只有付款截图、缺少发票时不能提交审核');
+  assert.equal(result.response.status, 200, JSON.stringify(result.data));
+  assert.equal(result.data.data.reimbursement_status, '待一级审核', '只有付款截图、发票选填时也应能进入一级审核');
   const proofInvoiceForm = new FormData();
   proofInvoiceForm.append('kind', 'invoice');
   proofInvoiceForm.append('file', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' }), 'advance-invoice.png');
   result = await request(`/api/reimbursements/${advanceId}/attachments`, { method: 'POST', body: proofInvoiceForm });
   assert.equal(result.response.status, 201, JSON.stringify(result.data));
-  result = await request(`/api/reimbursements/${advanceId}/submit-proof`, { method: 'POST', json: {} });
-  assert.equal(result.response.status, 200, JSON.stringify(result.data));
-  assert.equal(result.data.data.reimbursement_status, '待一级审核', '补传付款截图和发票后应进入一级审核');
+  assert.equal(result.data.data.attachment_kind, 'invoice', '发票可在提交后继续补充');
 
   // sandbox iframe 的 Origin 可能为 null；带可信请求头的 multipart 上传必须可用，且大于 512KB 也不能被默认上限拦截。
   const edgeReimbursement = await request('/api/reimbursements', { method: 'POST', json: { item: '上传边界测试', amount: '3.00', advance_date: '2026-09-19' } });
@@ -492,6 +491,7 @@ try {
   assert.equal(result.data.data.products.length, 1, '取消个人垫付失败时应回滚订单更新');
   assert.equal(result.data.data.products[0].advance_reimbursement.locked, true);
   assert.equal(result.data.data.advances[0].attachment_count, 2, '已提交报销的证明文件应保留');
+  assert.ok(result.data.data.advances[0].current_approvers?.length > 0, '订单详情报销行应返回当前审核人，供状态显示');
   result = await request(`/api/reimbursements/${advanceId}`, { method: 'DELETE' });
   assert.equal(result.response.status, 200, '测试报销应通过独立报销入口清理');
   result = await request(`/api/orders/${orderId}`, { method: 'PATCH', json: updateWithoutAdvance });

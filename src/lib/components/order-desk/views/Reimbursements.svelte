@@ -7,6 +7,7 @@
   import ProofUploadModal from '../ProofUploadModal.svelte';
   import AmountChangeModal from '../AmountChangeModal.svelte';
   import { formatInBizTZ } from '$lib/time';
+  import { reimbursementStatusText } from '$lib/reimbursement-status';
   import ReimbursementStatus from '../ReimbursementStatus.svelte';
   const desk = getContext<any>("order-desk");
   let { mode = "mine" }: { mode?: "mine" | "review" } = $props();
@@ -56,8 +57,8 @@
   const pendingCount = $derived(visibleRows.length);
   const pendingAmount = $derived(visibleRows.reduce((sum: number, item: any) => sum + Number(item.advance_amount || 0), 0));
   const statusLabels: Record<string, string> = {
-    '待上传证明': '待上传证明', '待一级审核': '一级审核', '待二级审核': '二级审核',
-    '待三级审核': '三级审核', '待执行': '待执行',
+    '待上传证明': '待上传证明', '待一级审核': '待审核', '待二级审核': '待复核',
+    '待三级审核': '待确认', '待执行': '待执行',
   };
   const filterFields = $derived([
     { key: 'reimbursementProject', label: '项目', value: desk.reimbursementProject, options: [{ value: '', label: '全部项目' }, ...desk.projects.map((item: any) => ({ value: item.id, label: item.name }))] },
@@ -71,7 +72,7 @@
     else desk[key] = value;
   }
   function clearFilters() { desk.resetReimbursementFilters(); }
-  const steps = ["提交报销", "一级审核", "二级审核", "三级审核", "财务执行"];
+  const steps = ["提交报销", "审核", "复核", "确认", "财务执行"];
   // 当前所处节点：之前的步骤标记为已完成，当前节点单独高亮，已执行时全部完成。
   const progressIndex: Record<string, number> = { "待上传证明": 0, "待一级审核": 1, "待二级审核": 2, "待三级审核": 3, "待执行": 4, "已执行": 5, "已打回": 0 };
   function approvalActionLabel(action: string) {
@@ -80,9 +81,9 @@
   function approvalLayerLabel(layer: number, action = '') {
     if (action === 'content_modified' && layer === 0) return '内容修改';
     if (layer === 0) return '提交';
-    if (layer >= 4) return '执行';
-    return `${layer}级审核`;
+    return ({ 1: '审核', 2: '复核', 3: '确认', 4: '执行' } as Record<number, string>)[layer] || '审核';
   }
+  const detailStatusText = $derived(detailItem ? reimbursementStatusText(detailItem.reimbursement_status, detailItem.current_approvers) : '');
   function canRequestAmountChange(item: any) {
     return !isReviewer && item.employee_uid === desk.identity?.uid && item.reimbursement_status !== "已执行";
   }
@@ -176,7 +177,7 @@
     </div>
   {/if}
   {#if !isReviewer && desk.reimbursementStats.pendingProof}
-    <div class="reimbursement-callout proof-callout"><b>有 {desk.reimbursementStats.pendingProof} 条垫付待上传证明，合计 {desk.money(desk.reimbursementStats.pendingProofAmount)}</b><span>请上传实际付款截图和对应发票，两项齐全后点击【提交】进入审批流程。</span></div>
+    <div class="reimbursement-callout proof-callout"><b>有 {desk.reimbursementStats.pendingProof} 条垫付待上传证明，合计 {desk.money(desk.reimbursementStats.pendingProofAmount)}</b><span>请上传实际付款截图；发票为选填，可一并上传。上传后点击【提交】进入审批流程。</span></div>
   {/if}
   {#if !isReviewer && desk.reimbursementStats.rejected}
     <div class="reimbursement-callout"><b>有 {desk.reimbursementStats.rejected} 条报销需要补充资料</b><span>请查看打回原因并重新上传发票，上传后会重新进入审核队列。</span></div>
@@ -216,14 +217,14 @@
                   >{/if}{#if !isReviewer && item.employee_uid === desk.identity?.uid && item.reimbursement_status === "待上传证明"}<button
                     class="attachment-toggle proof-upload-entry"
                     type="button"
-                    title="上传付款截图和发票"
+                    title="上传付款截图（发票选填）"
                     disabled={desk.busy}
                     onclick={() => proofItem = item}
                     ><Upload size={14} />{item.attachment_count ? "继续上传" : "上传"}</button
                   >{:else if !item.attachment_count}<span class="muted attachment-none"><Paperclip size={14} /> 未上传</span
                   >{/if}</div></td
               ><td
-                ><div class="reimbursement-row-status" title={isReviewer && item.current_approvers?.length ? `当前节点审核人：${item.current_approvers.map((approver: any) => approver.name).join("、")}` : undefined}><ReimbursementStatus status={item.reimbursement_status} compact /></div></td
+                ><div class="reimbursement-row-status" title={isReviewer && item.current_approvers?.length ? `当前节点审核人：${item.current_approvers.map((approver: any) => approver.name).join("、")}` : undefined}><ReimbursementStatus status={item.reimbursement_status} approvers={item.current_approvers} usingDefault={item.using_default_approvers} compact /></div></td
               ><td
                 ><div class="reimbursement-row-actions">
                   <button class="icon-control" type="button" title="查看详情" aria-label={`查看报销详情：${item.advance_item || item.item}`} onclick={() => detailItem = item}><Eye size={16} /></button>
@@ -267,7 +268,7 @@
   {#if detailItem}
     <div class="drawer-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) detailItem = null; }}>
       <div class="export-drawer reimbursement-detail" role="dialog" aria-modal="true" aria-labelledby="reimbursement-detail-title">
-        <div class="drawer-head"><div><p class="section-kicker">报销单据</p><h2 id="reimbursement-detail-title">报销单据</h2><span>{detailItem.source_type || "订单报销"} · {detailItem.reimbursement_status}</span></div><button class="icon-control" aria-label="关闭报销单据" onclick={() => detailItem = null}><X size={18} /></button></div>
+        <div class="drawer-head"><div><p class="section-kicker">报销单据</p><h2 id="reimbursement-detail-title">报销单据</h2><span>{detailItem.source_type || "订单报销"} · {detailStatusText}</span></div><button class="icon-control" aria-label="关闭报销单据" onclick={() => detailItem = null}><X size={18} /></button></div>
         <div class="drawer-body"><ol class="reimbursement-progress" aria-label="报销进度">{#each steps as step, index}{@const activeIndex = progressIndex[detailItem.reimbursement_status] ?? 0}<li class:completed={index < activeIndex} class:current={index === activeIndex} aria-current={index === activeIndex ? "step" : undefined}><span>{index + 1}</span>{step}</li>{/each}</ol><div class="voucher-grid"><div><small>报销人</small><b>{detailItem.employee}</b></div><div><small>报销物品</small><b>{detailItem.advance_item || detailItem.item}</b></div><div><small>报销金额</small><b>{desk.money(detailItem.advance_amount)}</b></div><div><small>垫付日期</small><b>{detailItem.advance_date}</b></div><div><small>关联订单</small><b>{detailItem.code || "内务报销"}</b></div><div><small>客户 / 项目</small><b>{detailItem.customer_name ? `${detailItem.customer_name} · ` : ""}{detailItem.project_name || "内务报销"}</b></div><div><small>所属部门</small><b>{detailItem.department || "未设置"}</b></div>{#if detailItem.current_approvers?.length}<div class="voucher-full"><small>当前审核人</small><b>{detailItem.using_default_approvers ? "默认：" : ""}{detailItem.current_approvers.map((approver: any) => approver.name).join("、")}</b></div>{/if}<div class="voucher-full"><small>发票附件</small>{#if detailItem.attachment_count}<button class="link-action voucher-attachment-button" type="button" onclick={() => showAttachments(detailItem)}>{detailItem.invoice || "查看附件"} · {detailItem.attachment_count} 个</button>{:else}<b>{detailItem.invoice || "未上传"}</b>{/if}{#if attachmentsByOrder[detailItem.id]?.length}<ul class="voucher-attachments">{#each attachmentsByOrder[detailItem.id] as file}<li><button class="attachment-link" type="button" onclick={() => desk.openAttachmentPreview(desk.reimbursementAttachmentUrl(file.id), file.file_name, file.mime_type)}><Paperclip size={13}/><span>{file.file_name}</span><small>{desk.formatFileSize(file.file_size)}</small></button></li>{/each}</ul>{/if}</div>{#if detailItem.reimbursement_status === "已打回"}<div class="voucher-full rejection-detail"><small>打回原因</small><b>{detailItem.reject_reason || "请补充发票资料"}</b></div>{/if}<div class="voucher-full"><small>备注</small><b>{detailItem.note || "—"}</b></div>{#if detailItem.content_modified}<div class="voucher-full reimbursement-modified-detail"><small>内容修改</small><b>{detailItem.amount_change_note || "报销内容已修改"}{detailItem.content_modified_at ? ` · ${formatInBizTZ(detailItem.content_modified_at)}` : ""}</b></div>{/if}{#if detailItem.approval_history?.length}<div class="voucher-full approval-history"><small>审批记录</small><ul>{#each detailItem.approval_history as record}<li><b>{approvalLayerLabel(record.layer, record.action)}</b><span>{record.approver_name || "系统"} · {approvalActionLabel(record.action)}</span><small>{formatInBizTZ(record.created_at)}{record.comment ? ` · ${record.comment}` : ""}</small></li>{/each}</ul></div>{/if}</div></div>
       </div>
     </div>

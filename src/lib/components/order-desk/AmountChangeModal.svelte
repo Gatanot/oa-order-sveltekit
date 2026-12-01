@@ -13,15 +13,15 @@
   let reasonInput = $state<HTMLTextAreaElement>();
 
   const reviewStageLabels: Record<string, string> = {
-    '待一级审核': '一级审核',
-    '待二级审核': '二级审核',
-    '待三级审核': '三级审核',
+    '待一级审核': '审核环节',
+    '待二级审核': '复核环节',
+    '待三级审核': '确认环节',
     '待执行': '待执行'
   };
   const rollbackLabels: Record<string, string> = {
-    '待二级审核': '一级审核',
-    '待三级审核': '二级审核',
-    '待执行': '三级审核'
+    '待二级审核': '审核环节',
+    '待三级审核': '复核环节',
+    '待执行': '确认环节'
   };
   const rollbackLabel = $derived(rollbackLabels[item.reimbursement_status] || '');
   const currentStage = $derived(reviewStageLabels[item.reimbursement_status] || '');

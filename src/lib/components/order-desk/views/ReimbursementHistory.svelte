@@ -4,6 +4,7 @@
   import { ChevronLeft, ChevronRight, Download, Paperclip, X } from "lucide-svelte";
   import WorkbenchListFilters from '../WorkbenchListFilters.svelte';
   import { formatDateInBizTZ, formatInBizTZ } from '$lib/time';
+  import { reimbursementStatusText } from '$lib/reimbursement-status';
   const desk = getContext<any>("order-desk");
   const canExport = $derived(["finance", "admin"].includes(desk.identity?.role));
   let detailItem = $state<any>(null);
@@ -15,9 +16,9 @@
   function approvalLayerLabel(layer: number, action = '') {
     if (action === 'content_modified' && layer === 0) return '内容修改';
     if (layer === 0) return '提交';
-    if (layer >= 4) return '执行';
-    return `${layer}级审核`;
+    return ({ 1: '审核', 2: '复核', 3: '确认', 4: '执行' } as Record<number, string>)[layer] || '审核';
   }
+  const detailStatusText = $derived(detailItem ? reimbursementStatusText(detailItem.reimbursement_status, detailItem.current_approvers) : '');
   const filterFields = $derived([
     { key: 'historySearch', label: '搜索', type: 'search' as const, value: desk.historySearch, placeholder: '单据 / 订单 / 物品 / 报销人' },
     { key: 'historyProject', label: '项目', value: desk.historyProject, options: [{ value: '', label: '全部项目' }, ...desk.projects.map((item: any) => ({ value: item.id, label: item.name }))] },
@@ -129,9 +130,9 @@
   {#if detailItem}
     <div class="drawer-backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) detailItem = null; }}>
       <div class="export-drawer reimbursement-detail" role="dialog" aria-modal="true" aria-labelledby="history-detail-title">
-        <div class="drawer-head"><div><p class="section-kicker">报销单据</p><h2 id="history-detail-title">{detailItem.voucher_no || "报销单据"}</h2><span>{detailItem.source_type || "订单报销"} · {detailItem.reimbursement_status}</span></div><button class="icon-control" aria-label="关闭报销单据" onclick={() => detailItem = null}><X size={18} /></button></div>
+        <div class="drawer-head"><div><p class="section-kicker">报销单据</p><h2 id="history-detail-title">{detailItem.voucher_no || "报销单据"}</h2><span>{detailItem.source_type || "订单报销"} · {detailStatusText}</span></div><button class="icon-control" aria-label="关闭报销单据" onclick={() => detailItem = null}><X size={18} /></button></div>
         <div class="drawer-body">
-          <ol class="reimbursement-progress" aria-label="报销进度">{#each ["提交报销", "一级审核", "二级审核", "三级审核", "财务执行"] as step, index}<li class="completed"><span>{index + 1}</span>{step}</li>{/each}</ol>
+          <ol class="reimbursement-progress" aria-label="报销进度">{#each ["提交报销", "审核", "复核", "确认", "财务执行"] as step, index}<li class="completed"><span>{index + 1}</span>{step}</li>{/each}</ol>
           <div class="voucher-grid">
             <div><small>单据编号</small><b>{detailItem.voucher_no || "—"}</b></div>
             <div><small>报销人</small><b>{detailItem.employee}</b></div>
