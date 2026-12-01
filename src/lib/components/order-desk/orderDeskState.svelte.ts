@@ -160,6 +160,7 @@ export function createOrderDesk(data: Data) {
   let plannerUid = $state<number | null>(null);
   let executionCompany = $state("");
   let executionCompanies = $state<ExecutionCompanyRow[]>(data.executionCompanies || []);
+  let vendorPickerIndex = $state<number | null>(null);
   let paymentStatus = $state("未结款");
   let status = $state("已提交");
   let products = $state<Array<Record<string, any>>>([]);
@@ -1512,11 +1513,33 @@ export function createOrderDesk(data: Data) {
     }
     return options;
   }
+  function openVendorPicker(index: number) {
+    vendorPickerIndex = index;
+  }
+  function closeVendorPicker(index?: number) {
+    if (index === undefined || vendorPickerIndex === index) vendorPickerIndex = null;
+  }
+  // 同名产品可能对应多个供应商/成本：去重后用于判断是否需要让用户选择。
+  function costMatches(index: number): SupplierOption[] {
+    const product = products[index];
+    const productName = String(product?.name || '').trim().toLowerCase();
+    if (!productName) return [];
+    const seen = new Set<string>();
+    return catalogSuppliers
+      .filter(({ cost }) => cost.cost_unit > 0 && cost.name.trim().toLowerCase() === productName && sameCostUnit(product.unit, cost.unit))
+      .filter(({ vendor, cost }) => {
+        const key = `${vendor}|${cost.cost_unit}|${cost.unit || ''}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  }
   function applySupplierOption(index: number, option: SupplierOption, manual = true) {
     const product = products[index];
     if (!product) return;
     if (!option.cost) {
       updateProduct(index, 'vendor', option.vendor);
+      vendorPickerIndex = null;
       return;
     }
     products[index] = {
@@ -1528,6 +1551,7 @@ export function createOrderDesk(data: Data) {
     };
     products = [...products];
     if (manual) orderFormDirty = true;
+    vendorPickerIndex = null;
   }
   async function togglePaymentStatus(order: any) {
     if (!desk.canManageOrders) {
@@ -1743,6 +1767,7 @@ export function createOrderDesk(data: Data) {
     createdBy = target.created_by || creatorName;
     note = target.note || "";
     products = mergeCostsIntoProducts(target.products, target.costs);
+    vendorPickerIndex = null;
     detailOrder = null;
     view = "entry";
     orderFormDirty = false;
@@ -1774,6 +1799,7 @@ export function createOrderDesk(data: Data) {
     if (!product || product.advance_reimbursement?.locked) return;
     if (product.advance_reimbursement && !await requestConfirm('删除产品', '保存订单时将同时移除该行待上传证明的报销。确定删除产品吗？')) return;
     products = products.filter((item) => item.line_id !== product.line_id);
+    vendorPickerIndex = null;
     orderFormDirty = true;
   }
   async function setProductAdvance(index: number, enabled: boolean) {
@@ -1828,6 +1854,7 @@ export function createOrderDesk(data: Data) {
     if (key === "name") {
       const hadAutoCost = Boolean(product.cost_catalog_id) && !product.cost_manual;
       products[index] = { ...product, catalog_id: undefined, cost_catalog_id: hadAutoCost ? undefined : product.cost_catalog_id, cost_unit: hadAutoCost ? 0 : product.cost_unit, vendor: hadAutoCost ? "" : product.vendor, [key]: value };
+      vendorPickerIndex = null;
     } else if (key === "vendor" || key === "cost_unit") {
       if (String(value ?? '') === String(product[key] ?? '')) return;
       // 更换供应商时清空原供应商的库内价格，手填价格仍可继续编辑。
@@ -1882,20 +1909,29 @@ export function createOrderDesk(data: Data) {
   function applyProductCost(index: number) {
     const product = products[index];
     if (!product || product.cost_manual) return;
-    const name = String(product.name || '').trim().toLowerCase();
-    if (!name) return;
-    const matches = catalogSuppliers.filter(({ cost }) => cost.cost_unit > 0 && cost.name.trim().toLowerCase() === name && sameCostUnit(product.unit, cost.unit));
-    if (matches.length === 1) applySupplierOption(index, matches[0], false);
+    const matches = costMatches(index);
+    if (!matches.length) return;
+    // 只有一个同名成本项时直接带出供应商和成本单价。
+    if (matches.length === 1) {
+      applySupplierOption(index, matches[0], false);
+      return;
+    }
+    // 同名成本有多条时不要替用户随便选一条：保持已有选择，否则打开供应商候选菜单供选择。
+    if (product.cost_catalog_id || product.vendor || Number(product.cost_unit) > 0) return;
+    openVendorPicker(index);
   }
   function applyProductCatalog(index: number, value: string) {
     const item = catalogQuote.find((entry) => entry.id === value);
     const product = products[index];
     if (!item || !product) return;
+    const changingProduct = String(product.name || '').trim().toLowerCase() !== item.name.trim().toLowerCase()
+      || String(product.unit || '项').trim().toLowerCase() !== String(item.unit || '项').trim().toLowerCase();
     products[index] = {
       ...product,
       name: item.name,
       unit: item.unit || "项",
       unit_price: (item.price_incl_tax / 100).toFixed(2),
+      ...(changingProduct ? { cost_unit: "0.00", vendor: "", cost_catalog_id: undefined, cost_manual: false } : {}),
       specification: item.specification || "",
       catalog_id: item.id,
     };
@@ -1933,6 +1969,7 @@ export function createOrderDesk(data: Data) {
     note = "";
     noteFiles = [];
     products = [newProductRow()];
+    vendorPickerIndex = null;
     view = "entry";
     orderFormDirty = false;
   }
@@ -2260,6 +2297,7 @@ export function createOrderDesk(data: Data) {
   Object.defineProperty(desk, "executionCompany", { get: () => executionCompany, set: (value) => { executionCompany = value; } });
   Object.defineProperty(desk, "executionCompanyOptions", { get: () => executionCompanyOptions });
   Object.defineProperty(desk, "executionCompanies", { get: () => executionCompanies });
+  Object.defineProperty(desk, "vendorPickerIndex", { get: () => vendorPickerIndex });
   Object.defineProperty(desk, "paymentStatus", { get: () => paymentStatus, set: (value) => { paymentStatus = value; } });
   Object.defineProperty(desk, "status", { get: () => status, set: (value) => { status = value; } });
   Object.defineProperty(desk, "editingOrderId", { get: () => editingOrderId });
@@ -2441,6 +2479,9 @@ export function createOrderDesk(data: Data) {
   desk.setExecutionCompanies = setExecutionCompanies;
   desk.supplierOptions = supplierOptions;
   desk.applySupplierOption = applySupplierOption;
+  desk.openVendorPicker = openVendorPicker;
+  desk.closeVendorPicker = closeVendorPicker;
+  desk.costMatches = costMatches;
   desk.togglePaymentStatus = togglePaymentStatus;
   desk.setCatalogSourceFile = setCatalogSourceFile;
   desk.updateQuoteCustomer = updateQuoteCustomer;

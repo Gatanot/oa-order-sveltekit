@@ -120,6 +120,16 @@
   min-width: 0;
 }
 
+.suggestion-menu .suggestion-hint {
+  display: block;
+  padding: 6px 9px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 .suggestion-menu .cost-empty {
   display: block;
   padding: 8px 9px;

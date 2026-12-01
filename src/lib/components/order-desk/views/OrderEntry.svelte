@@ -125,7 +125,7 @@
     if (focusedSupplierRow !== lineId) supplierQuery = '';
     focusedSupplierRow = lineId;
   }
-  function closeSupplierSuggestions() { focusedSupplierRow = null; }
+  function closeSupplierSuggestions() { focusedSupplierRow = null; desk.closeVendorPicker(); }
   async function addProduct(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
     const editor = event.currentTarget.closest('.detail-editor');
     const index = desk.products.length;
@@ -175,8 +175,10 @@
       </div>
       {#each desk.products as product, i (product.line_id || i)}
         {@const quoteOptions = focusedQuoteRow === product.line_id && !product.catalog_id ? desk.quoteOptions(product.name).slice(0, 6) : []}
-        {@const supplierOpen = focusedSupplierRow === product.line_id}
-        {@const supplierOptions = supplierOpen ? desk.supplierOptions(i, supplierQuery) : []}
+        {@const supplierFocusActive = focusedSupplierRow === product.line_id}
+        {@const supplierOpen = supplierFocusActive || desk.vendorPickerIndex === i}
+        {@const supplierQueryValue = supplierFocusActive ? supplierQuery : ''}
+        {@const supplierOptions = supplierOpen ? desk.supplierOptions(i, supplierQueryValue) : []}
         {@const extraCost = extraCostTotal(product)}
         {@const totalCost = lineAmount(product.quantity, product.cost_unit) + extraCost}
         {@const reimbursement = product.advance_reimbursement}
@@ -195,7 +197,7 @@
               <span class="product-field-label" aria-hidden="true">产品名称</span>
               <div class="autocomplete-field" class:catalog-matched={Boolean(product.catalog_id)} onfocusout={(event) => leaveQuoteField(event, product.line_id, i)}>
                 <input data-product-name={i} aria-label={`第 ${i + 1} 项产品名称`} value={product.name} title={product.name || '输入产品名称搜索报价库'} placeholder="输入或搜索产品"
-                  onfocus={() => (focusedQuoteRow = product.line_id)} onkeydown={(event) => suggestionInputKeydown(event, closeQuoteSuggestions)}
+                  onfocus={() => { focusedQuoteRow = product.line_id; desk.closeVendorPicker(); }} onkeydown={(event) => suggestionInputKeydown(event, closeQuoteSuggestions)}
                   oninput={(event) => { focusedQuoteRow = product.line_id; editedQuoteRow = product.line_id; desk.updateProduct(i, 'name', event.currentTarget.value); }} />
                 {#if product.catalog_id}<span class="catalog-match-mark" title="已匹配报价库"><Check size={13} /></span>{/if}
                 {#if quoteOptions.length}
@@ -234,6 +236,7 @@
                   oninput={(event) => { openSupplierSuggestions(product.line_id); supplierQuery = event.currentTarget.value; desk.updateProduct(i, 'vendor', supplierQuery); }} />
                 {#if supplierOptions.length}
                   <div class="suggestion-menu supplier-suggestion-menu">
+                    {#if desk.costMatches(i).length > 1}<span class="suggestion-hint">同名产品有 {desk.costMatches(i).length} 个供应商/成本，请选择</span>{/if}
                     {#each supplierOptions as option (option.cost ? `cost-${option.cost.id}` : `vendor-${option.vendor}`)}
                       <button type="button" onmousedown={(event) => event.preventDefault()} onkeydown={(event) => suggestionOptionKeydown(event, closeSupplierSuggestions)} onclick={(event) => {
                         desk.applySupplierOption(i, option);
@@ -248,14 +251,14 @@
                       </button>
                     {/each}
                   </div>
-                {:else if supplierOpen && (supplierQuery.trim() || (product.name?.trim() && desk.catalogLoading))}
+                {:else if supplierOpen && (supplierQueryValue.trim() || product.name?.trim() || desk.catalogLoading)}
                   <div class="suggestion-menu supplier-suggestion-menu"><span class="muted cost-empty" role="status">{desk.catalogLoading ? '成本库加载中…' : '暂无匹配供应商，可手填'}</span></div>
                 {/if}
               </div>
             </div>
             <div class="product-field">
               <span class="product-field-label" aria-hidden="true">成本单价（元）</span>
-              <input type="number" inputmode="decimal" min="0" step="any" data-product-cost={i} value={costInputValue(product.cost_unit)} aria-label={`第 ${i + 1} 项成本单价（元）`} oninput={(event) => desk.updateProduct(i, 'cost_unit', event.currentTarget.value)} />
+              <input type="number" inputmode="decimal" min="0" step="any" data-product-cost={i} value={costInputValue(product.cost_unit)} aria-label={`第 ${i + 1} 项成本单价（元）`} onfocus={() => desk.closeVendorPicker()} oninput={(event) => desk.updateProduct(i, 'cost_unit', event.currentTarget.value)} />
             </div>
             {#if extraCostCount(product) > 0}
               <div class="extra-cost-editor" class:selects-advance={extrasOnly} role="group" aria-labelledby={`extra-cost-${product.line_id}`}>
@@ -329,7 +332,7 @@
         {/if}
       </div>
     </div>
-    <div class="form-footer"><span>至少填写一项产品。保存后，可在「我的报销」为新增垫付上传证明。</span><div class="submit-dropdown"><button class="primary-action" disabled={desk.busy || desk.uploadingFiles || !desk.customerId}>{desk.busy || desk.uploadingFiles ? "保存中..." : "保存订单"}</button></div></div>
+    <div class="form-footer"><span>至少填写一项产品。选择产品名称后会按同名成本库带出供应商和成本单价，同名有多个时请在供应商列选择。保存后，可在「我的报销」为新增垫付上传证明。</span><div class="submit-dropdown"><button class="primary-action" disabled={desk.busy || desk.uploadingFiles || !desk.customerId}>{desk.busy || desk.uploadingFiles ? "保存中..." : "保存订单"}</button></div></div>
   </form>
 </section>
 
